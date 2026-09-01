@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('tranches_paiement')) {
+            return;
+        }
+
         Schema::create('tranches_paiement', function (Blueprint $table) {
             $table->id();
             $table->foreignId('frais_scolarite_id')->constrained('frais_scolarite')->onDelete('cascade');

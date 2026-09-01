@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('tarifs_classes')) {
+            return;
+        }
+
         Schema::create('tarifs_classes', function (Blueprint $table) {
             $table->id();
             $table->foreignId('classe_id')->constrained('classes')->onDelete('cascade');

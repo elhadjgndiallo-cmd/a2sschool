@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('depenses')) {
+            return;
+        }
+
         Schema::create('depenses', function (Blueprint $table) {
             $table->id();
             $table->string('libelle'); // Ex: Salaire professeur, Achat matériel, etc.

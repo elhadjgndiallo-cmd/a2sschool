@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('annee_scolaires')) {
+            return;
+        }
+
         Schema::create('annee_scolaires', function (Blueprint $table) {
             $table->id();
             $table->string('nom'); // Ex: "2024-2025"

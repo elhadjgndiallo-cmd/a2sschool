@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('couleur_parametres')) {
+            return;
+        }
+
         Schema::create('couleur_parametres', function (Blueprint $table) {
             $table->id();
             $table->string('cle')->unique(); // Clé unique pour identifier le paramètre

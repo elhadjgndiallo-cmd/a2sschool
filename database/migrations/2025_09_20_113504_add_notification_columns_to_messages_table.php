@@ -11,6 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (!Schema::hasTable('messages') || Schema::hasColumn('messages', 'expediteur_type')) {
+            return;
+        }
+
         Schema::table('messages', function (Blueprint $table) {
             // Ajouter les colonnes pour le système de notifications
             $table->string('expediteur_type')->default('parent')->after('expediteur_id');
