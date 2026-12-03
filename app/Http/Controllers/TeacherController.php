@@ -10,6 +10,7 @@ use App\Models\Eleve;
 use App\Models\Matiere;
 use App\Models\Absence;
 use App\Models\Note;
+use App\Models\TestMensuel;
 use Illuminate\Support\Facades\DB;
 
 class TeacherController extends Controller
@@ -311,7 +312,20 @@ class TeacherController extends Controller
             
         $enseignants = collect([$enseignant]);
 
-        return view('teacher.saisir-notes', compact('classe', 'matieres', 'enseignants'));
+        $notesMensuellesCarte = [];
+        $anneeDebutNotesMensuelles = null;
+        if ($anneeScolaireActive && !$classe->isPrimaire()) {
+            $notesMensuellesCarte = TestMensuel::carteNotesMensuellesPourClasse((int) $classe->id, $anneeScolaireActive);
+            $anneeDebutNotesMensuelles = (int) optional($anneeScolaireActive->date_debut)->year;
+        }
+
+        return view('teacher.saisir-notes', compact(
+            'classe',
+            'matieres',
+            'enseignants',
+            'notesMensuellesCarte',
+            'anneeDebutNotesMensuelles'
+        ));
     }
 
     /**

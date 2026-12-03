@@ -177,7 +177,21 @@ class NoteController extends Controller implements HasMiddleware
             }
         })->with(['matiere', 'enseignant'])->get()->groupBy(['eleve_id', 'matiere_id']);
 
-        return view('notes.saisir', compact('classe', 'matieres', 'enseignants', 'notesExistantes'));
+        $notesMensuellesCarte = [];
+        $anneeDebutNotesMensuelles = null;
+        if ($anneeScolaireActive && !$classe->isPrimaire()) {
+            $notesMensuellesCarte = TestMensuel::carteNotesMensuellesPourClasse((int) $classe->id, $anneeScolaireActive);
+            $anneeDebutNotesMensuelles = (int) optional($anneeScolaireActive->date_debut)->year;
+        }
+
+        return view('notes.saisir', compact(
+            'classe',
+            'matieres',
+            'enseignants',
+            'notesExistantes',
+            'notesMensuellesCarte',
+            'anneeDebutNotesMensuelles'
+        ));
     }
 
     /**
@@ -283,7 +297,20 @@ class NoteController extends Controller implements HasMiddleware
             return $enseignant;
         });
         
-        return view('notes.teacher-saisir', compact('classe', 'matieres', 'enseignants'));
+        $notesMensuellesCarte = [];
+        $anneeDebutNotesMensuelles = null;
+        if ($anneeScolaireActive && !$classe->isPrimaire()) {
+            $notesMensuellesCarte = TestMensuel::carteNotesMensuellesPourClasse((int) $classe->id, $anneeScolaireActive);
+            $anneeDebutNotesMensuelles = (int) optional($anneeScolaireActive->date_debut)->year;
+        }
+
+        return view('notes.teacher-saisir', compact(
+            'classe',
+            'matieres',
+            'enseignants',
+            'notesMensuellesCarte',
+            'anneeDebutNotesMensuelles'
+        ));
     }
 
     /**
@@ -1901,9 +1928,23 @@ class NoteController extends Controller implements HasMiddleware
      */
     public function edit(Note $note)
     {
-        $note->load(['eleve', 'matiere', 'enseignant']);
-        
-        return view('notes.edit', compact('note'));
+        $note->load(['eleve.classe', 'eleve.anneeScolaire', 'matiere', 'enseignant']);
+
+        $suggestionsNoteCours = [];
+        $annee = $note->eleve->anneeScolaire ?? \App\Models\AnneeScolaire::anneeActive();
+        $classeEleve = $note->eleve->classe;
+        if ($annee && $classeEleve && !$classeEleve->isPrimaire()) {
+            foreach (\App\Helpers\PeriodeHelper::periodesDisponibles($classeEleve) as $code) {
+                $suggestionsNoteCours[$code] = TestMensuel::detailMoyenneNoteCours(
+                    (int) $note->eleve_id,
+                    (int) $note->matiere_id,
+                    $code,
+                    $annee
+                );
+            }
+        }
+
+        return view('notes.edit', compact('note', 'suggestionsNoteCours'));
     }
 
     /**

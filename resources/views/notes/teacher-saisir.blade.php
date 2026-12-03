@@ -603,6 +603,7 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 @endpush
+@include('notes.partials.note-cours-depuis-mensuel')
 @endsection
 
 

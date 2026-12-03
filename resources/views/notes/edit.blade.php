@@ -99,6 +99,16 @@
                                     <small class="form-text text-muted">
                                         Note sur {{ $note->eleve->classe->note_max }}. Laissez vide pour une note par défaut de 2/{{ $note->eleve->classe->note_max }}.
                                     </small>
+                                    @if(!empty($suggestionsNoteCours) && !($note->eleve->classe->isPrimaire() ?? false))
+                                        <div id="suggestion-note-cours" class="mt-2" style="display: none;">
+                                            <div class="alert alert-info py-2 px-3 mb-0 d-flex flex-wrap align-items-center gap-2">
+                                                <span id="suggestion-note-cours-libelle" class="small mb-0"></span>
+                                                <button type="button" class="btn btn-sm btn-outline-primary" id="btn-remplir-note-cours">
+                                                    Remplir depuis les tests mensuels
+                                                </button>
+                                            </div>
+                                        </div>
+                                    @endif
                                 </div>
                             </div>
 
@@ -328,7 +338,7 @@
 </div>
 @endsection
 
-@section('scripts')
+@push('scripts')
 <script>
     // Validation des notes selon le niveau
     const isPrimaire = {{ $note->eleve->classe->isPrimaire() ? 'true' : 'false' }};
@@ -394,17 +404,20 @@
     calculerNoteFinale();
     
     // Validation avant soumission du formulaire
-    document.querySelector('form[action*="notes.update"]').addEventListener('submit', function(e) {
-        const noteCours = parseFloat(noteCoursInput.value);
-        const noteComposition = parseFloat(noteCompositionInput.value);
-        
-        if ((!isNaN(noteCours) && noteCours > noteMax) || 
-            (!isNaN(noteComposition) && noteComposition > noteMax)) {
-            e.preventDefault();
-            alert(`⚠️ Erreur : Vous avez une note supérieure à ${noteMax}. La note maximale pour le ${niveauTexte} est ${noteMax}.`);
-            return false;
-        }
-    });
+    const formulaireNote = document.querySelector('form[action*="/notes/"]') || document.querySelector('form[method="POST"]');
+    if (formulaireNote) {
+        formulaireNote.addEventListener('submit', function(e) {
+            const noteCours = parseFloat(noteCoursInput.value);
+            const noteComposition = parseFloat(noteCompositionInput.value);
+
+            if ((!isNaN(noteCours) && noteCours > noteMax) ||
+                (!isNaN(noteComposition) && noteComposition > noteMax)) {
+                e.preventDefault();
+                alert(`⚠️ Erreur : Vous avez une note supérieure à ${noteMax}. La note maximale pour le ${niveauTexte} est ${noteMax}.`);
+                return false;
+            }
+        });
+    }
 
     // Confirmation de suppression
     function confirmDelete() {
@@ -412,5 +425,44 @@
             document.getElementById('delete-form').submit();
         }
     }
+
+    const suggestionsNoteCours = @json($suggestionsNoteCours ?? []);
+    const suggestionBox = document.getElementById('suggestion-note-cours');
+    const suggestionLibelle = document.getElementById('suggestion-note-cours-libelle');
+    const btnRemplirNoteCours = document.getElementById('btn-remplir-note-cours');
+    const periodeSelect = document.getElementById('periode');
+
+    function suggestionPourPeriode(periode) {
+        return suggestionsNoteCours[periode] || null;
+    }
+
+    function actualiserSuggestionNoteCours() {
+        if (!suggestionBox || !periodeSelect) {
+            return;
+        }
+        const suggestion = suggestionPourPeriode(periodeSelect.value);
+        if (!suggestion || suggestion.moyenne === null || suggestion.moyenne === undefined) {
+            suggestionBox.style.display = 'none';
+            return;
+        }
+        suggestionLibelle.textContent = suggestion.libelle + ' → ' + Number(suggestion.moyenne).toFixed(2);
+        suggestionBox.style.display = '';
+    }
+
+    if (periodeSelect) {
+        periodeSelect.addEventListener('change', actualiserSuggestionNoteCours);
+        actualiserSuggestionNoteCours();
+    }
+
+    if (btnRemplirNoteCours) {
+        btnRemplirNoteCours.addEventListener('click', function () {
+            const suggestion = suggestionPourPeriode(periodeSelect ? periodeSelect.value : '');
+            if (!suggestion || suggestion.moyenne === null || suggestion.moyenne === undefined) {
+                return;
+            }
+            noteCoursInput.value = Number(suggestion.moyenne).toFixed(2);
+            noteCoursInput.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
 </script>
-@endsection
+@endpush
