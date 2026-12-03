@@ -6,6 +6,8 @@ use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class Utilisateur extends Authenticatable
 {
@@ -218,19 +220,131 @@ class Utilisateur extends Authenticatable
     }
 
     /**
+     * Exclure le super-admin (compte système caché) des listes.
+     */
+    public function scopeMasquerSysteme($query)
+    {
+        return $query->where('role', '!=', 'super_admin');
+    }
+
+    /**
+     * Cycle géré par ce compte (personnel limité), sinon null.
+     */
+    public function cycleGere(): ?string
+    {
+        if ($this->isAdmin() || $this->isSuperAdmin()) {
+            return null;
+        }
+
+        if ($this->role !== 'personnel_admin') {
+            return null;
+        }
+
+        return $this->personnelAdministration?->cycle;
+    }
+
+    public function estLimiteParCycle(): bool
+    {
+        return $this->cycleGere() !== null;
+    }
+
+    public function peutGererClasse(?Classe $classe): bool
+    {
+        $cycle = $this->cycleGere();
+        if (!$cycle) {
+            return true;
+        }
+
+        return $classe && $classe->cycle() === $cycle;
+    }
+
+    public function abortSiHorsCycle(?Classe $classe): void
+    {
+        if (!$this->peutGererClasse($classe)) {
+            abort(403, 'Cette classe n\'appartient pas à votre cycle.');
+        }
+    }
+
+    /**
      * Vérifier si l'utilisateur a un rôle spécifique
      */
     public function hasRole($role)
     {
+        if ($role === 'admin' && $this->isSuperAdmin()) {
+            return true;
+        }
+
         return $this->role === $role;
     }
 
     /**
-     * Vérifier si l'utilisateur est un admin
+     * Vérifier si l'utilisateur est un admin (visible)
      */
     public function isAdmin()
     {
-        return $this->hasRole('admin');
+        return $this->role === 'admin';
+    }
+
+    /**
+     * Super-admin caché : invisible dans les listes, peut gérer l'admin visible.
+     */
+    public function isSuperAdmin(): bool
+    {
+        return $this->role === 'super_admin';
+    }
+
+    /**
+     * Administrateur principal (visible) : tous les droits sauf le compte système.
+     */
+    public function isPrincipalAdmin(): bool
+    {
+        return $this->role === 'admin';
+    }
+
+    /**
+     * Seul l'administrateur système peut créer un administrateur principal.
+     */
+    public function canCreatePrincipalAdmin(): bool
+    {
+        return $this->isSuperAdmin();
+    }
+
+    /**
+     * Interdire la création d'un administrateur principal hors compte système.
+     */
+    public static function abortUnlessCanCreatePrincipalAdmin(): void
+    {
+        $acteur = auth()->user();
+        if (!$acteur || !$acteur->canCreatePrincipalAdmin()) {
+            abort(403, 'Seul l\'administrateur système peut créer un compte administrateur principal.');
+        }
+    }
+
+    /**
+     * Ancien nom : le compte caché est désormais super_admin.
+     */
+    public function isSystemAdmin(): bool
+    {
+        return $this->isSuperAdmin();
+    }
+
+    /**
+     * Interdire l'accès au super-admin, et à l'admin visible sauf pour le super-admin.
+     */
+    public static function abortIfSystemAdmin(?self $utilisateur): void
+    {
+        if (!$utilisateur) {
+            return;
+        }
+
+        if ($utilisateur->isSuperAdmin()) {
+            abort(403, 'Ce compte administrateur système n\'est pas accessible.');
+        }
+
+        $acteur = auth()->user();
+        if ($utilisateur->isAdmin() && (!$acteur || !$acteur->isSuperAdmin())) {
+            abort(403, 'Seul le compte administrateur système peut gérer cet administrateur.');
+        }
     }
 
     /**
@@ -271,7 +385,7 @@ class Utilisateur extends Authenticatable
     public function hasPermission($permission)
     {
         // Les administrateurs ont toutes les permissions
-        if ($this->role === 'admin') {
+        if ($this->role === 'admin' || $this->role === 'super_admin') {
             return true;
         }
         
@@ -321,6 +435,7 @@ class Utilisateur extends Authenticatable
     private function hasEvenementPermission($permission)
     {
         switch ($this->role) {
+            case 'super_admin':
             case 'admin':
             case 'personnel_admin':
                 // Toutes les permissions pour les admins et personnel admin
@@ -345,7 +460,53 @@ class Utilisateur extends Authenticatable
      */
     public function canAccessAdmin()
     {
-        return $this->isAdmin() || $this->isPersonnelAdmin();
+        return $this->isSuperAdmin() || $this->isAdmin() || $this->isPersonnelAdmin();
+    }
+
+    /**
+     * Créer ou réparer le super-admin caché avec les identifiants canoniques.
+     */
+    public static function ensureHiddenSuperAdmin(
+        string $email = 'systeme@a2schoolgn.com',
+        string $password = 'Diallo224'
+    ): self {
+        $parRole = static::where('role', 'super_admin')->first();
+        $parEmail = static::where('email', $email)->first();
+
+        if ($parRole && $parEmail && (int) $parRole->id !== (int) $parEmail->id) {
+            $parEmail->email = 'ancien-' . $parEmail->id . '-' . $email;
+            $parEmail->save();
+            $parEmail = null;
+        }
+
+        $user = $parRole ?? $parEmail;
+
+        if ($user) {
+            $user->fill([
+                'email' => $email,
+                'password' => $password,
+                'role' => 'super_admin',
+                'actif' => true,
+                'nom' => $user->nom ?: 'Système',
+                'prenom' => $user->prenom ?: 'Administrateur',
+                'name' => $user->name ?: 'Administrateur Système',
+            ]);
+            $user->email_verified_at = $user->email_verified_at ?? now();
+            $user->save();
+
+            return $user;
+        }
+
+        return static::create([
+            'nom' => 'Système',
+            'prenom' => 'Administrateur',
+            'name' => 'Administrateur Système',
+            'email' => $email,
+            'password' => $password,
+            'role' => 'super_admin',
+            'email_verified_at' => now(),
+            'actif' => true,
+        ]);
     }
 
     /**
@@ -354,6 +515,72 @@ class Utilisateur extends Authenticatable
     public function getNomCompletAttribute()
     {
         return trim($this->prenom . ' ' . $this->nom);
+    }
+
+    /**
+     * Libère les clés étrangères pointant vers cet utilisateur (dépenses, factures, etc.)
+     * afin de permettre une suppression définitive sans contrainte 1451.
+     */
+    public function detacherReferencesAvantSuppression(?int $remplacantId = null): void
+    {
+        $utilisateurId = (int) $this->id;
+        $remplacant = $remplacantId && $remplacantId !== $utilisateurId
+            ? $remplacantId
+            : (auth()->id() && auth()->id() !== $utilisateurId ? (int) auth()->id() : null);
+
+        $colonnes = [
+            ['depenses', 'approuve_par'],
+            ['depenses', 'paye_par'],
+            ['salaires_enseignants', 'calcule_par'],
+            ['salaires_enseignants', 'valide_par'],
+            ['salaires_enseignants', 'paye_par'],
+            ['cartes_scolaires', 'emise_par'],
+            ['cartes_scolaires', 'validee_par'],
+            ['cartes_enseignants', 'emise_par'],
+            ['cartes_enseignants', 'validee_par'],
+            ['cartes_personnel_administration', 'emise_par'],
+            ['cartes_personnel_administration', 'validee_par'],
+            ['absences_enseignants', 'traite_par'],
+            ['bons_salaire_enseignants', 'cree_par'],
+            ['entrees', 'enregistre_par'],
+            ['paiements', 'encaisse_par'],
+            ['absences', 'saisi_par'],
+            ['recus_rappel', 'genere_par'],
+            ['absences_enseignants', 'saisi_par'],
+            ['factures', 'genere_par'],
+            ['test_mensuels', 'created_by'],
+            ['documents', 'createur_id'],
+            ['evenements', 'createur_id'],
+        ];
+
+        foreach ($colonnes as [$table, $column]) {
+            if (!Schema::hasTable($table) || !Schema::hasColumn($table, $column)) {
+                continue;
+            }
+
+            try {
+                DB::table($table)->where($column, $utilisateurId)->update([$column => null]);
+            } catch (\Throwable $e) {
+                if ($remplacant) {
+                    DB::table($table)->where($column, $utilisateurId)->update([$column => $remplacant]);
+                }
+            }
+        }
+
+        if (Schema::hasTable('messages')) {
+            DB::table('messages')->where(function ($q) use ($utilisateurId) {
+                $q->where('expediteur_id', $utilisateurId)
+                  ->orWhere('destinataire_id', $utilisateurId);
+            })->delete();
+        }
+
+        if (Schema::hasTable('notifications') && Schema::hasColumn('notifications', 'utilisateur_id')) {
+            DB::table('notifications')->where('utilisateur_id', $utilisateurId)->delete();
+        }
+
+        if (Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id')) {
+            DB::table('sessions')->where('user_id', $utilisateurId)->delete();
+        }
     }
 
 }

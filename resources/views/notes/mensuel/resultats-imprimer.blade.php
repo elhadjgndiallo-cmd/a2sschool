@@ -19,22 +19,62 @@
         }
         
         .header {
-            text-align: center;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
             border-bottom: 2px solid #333;
             padding-bottom: 10px;
         }
+
+        .school-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+
+        .school-header .logo-slot {
+            width: 80px;
+            flex-shrink: 0;
+            text-align: center;
+        }
+
+        .school-header img {
+            max-width: 70px;
+            max-height: 70px;
+            object-fit: contain;
+        }
+
+        .school-header-center {
+            flex: 1;
+            text-align: center;
+            padding: 0 12px;
+        }
+
+        .school-name {
+            margin: 0;
+            font-size: 16px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+
+        .school-slogan {
+            margin: 3px 0 0 0;
+            font-size: 11px;
+            font-style: italic;
+            color: #555;
+        }
         
         .header h1 {
-            margin: 0;
-            font-size: 18px;
+            margin: 8px 0 0 0;
+            font-size: 16px;
             font-weight: bold;
+            text-align: center;
         }
         
         .header h2 {
-            margin: 5px 0 0 0;
-            font-size: 14px;
+            margin: 4px 0 0 0;
+            font-size: 13px;
             color: #666;
+            text-align: center;
         }
         
         .info-section {
@@ -84,9 +124,16 @@
         
         .footer {
             margin-top: 30px;
+            border-top: 1px solid #333;
+            padding-top: 8px;
             text-align: center;
             font-size: 10px;
-            color: #666;
+            color: #444;
+        }
+
+        .footer .school-contact {
+            margin: 0 0 4px 0;
+            font-size: 11px;
         }
         
         .no-data {
@@ -134,12 +181,33 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
 </head>
 <body>
+    @php
+        $school = \App\Helpers\SchoolHelper::getDocumentInfo();
+    @endphp
     <a href="{{ route('notes.mensuel.resultats', $classe->id) }}?mois={{ $mois }}&annee={{ $annee }}" class="btn-retour no-print">
         <i class="fas fa-arrow-left" style="margin-right: 5px;"></i>
         Retour
     </a>
     
     <div class="header">
+        <div class="school-header">
+            <div class="logo-slot">
+                @if(!empty($school['logo_url']))
+                    <img src="{{ $school['logo_url'] }}" alt="Logo">
+                @endif
+            </div>
+            <div class="school-header-center">
+                <p class="school-name">{{ $school['school_name'] }}</p>
+                @if(!empty($school['school_slogan']))
+                    <p class="school-slogan">{{ $school['school_slogan'] }}</p>
+                @endif
+            </div>
+            <div class="logo-slot">
+                @if(!empty($school['logo_url']))
+                    <img src="{{ $school['logo_url'] }}" alt="Logo">
+                @endif
+            </div>
+        </div>
         <h1>RÉSULTATS DES TESTS MENSUELS</h1>
         <h2>Classe: {{ $classe->nom }} - {{ $moisListe[$mois] }} {{ $annee }}</h2>
     </div>
@@ -265,7 +333,20 @@
     @endif
     
     <div class="footer">
-        <p>Document généré le {{ date('d/m/Y à H:i') }} - Système de Gestion Scolaire</p>
+        @if(!empty($school['school_address']) || !empty($school['school_phone']))
+        <p class="school-contact">
+            @if(!empty($school['school_address']))
+                {{ $school['school_address'] }}
+            @endif
+            @if(!empty($school['school_address']) && !empty($school['school_phone']))
+                &nbsp;|&nbsp;
+            @endif
+            @if(!empty($school['school_phone']))
+                Tél. {{ $school['school_phone'] }}
+            @endif
+        </p>
+        @endif
+        <p>Document généré le {{ date('d/m/Y à H:i') }}</p>
     </div>
     
     <script>

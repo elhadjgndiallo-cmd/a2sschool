@@ -1,6 +1,6 @@
 @php
     $totalApresRemise = round((float) $facture->sous_total - (float) $facture->montant_remise, 2);
-    $resteAPayer = max(0, round($totalApresRemise - (float) $facture->total, 2));
+    $resteAPayer = $facture->resteAPayer();
     $facture->lignes->each(fn ($ligne) => $ligne->setRelation('facture', $facture));
 @endphp
 
@@ -68,4 +68,11 @@
         <strong>Mode de paiement :</strong> {{ ucfirst(str_replace('_', ' ', $facture->mode_paiement)) }}
         — <strong>Statut :</strong> {{ $facture->statutLibelle() }}
     </p>
+
+    @if($facture->observationsManuelles())
+        <div class="observations">
+            <strong>Observations :</strong>
+            {{ $facture->observationsManuelles() }}
+        </div>
+    @endif
 </div>

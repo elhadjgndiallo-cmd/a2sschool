@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Utilisateur;
+use App\Models\PersonnelAdministration;
 use App\Models\Eleve;
 use App\Models\Enseignant;
 use App\Models\ParentModel;
@@ -53,7 +54,9 @@ class AdminController extends Controller
      */
     public function utilisateurs()
     {
-        $utilisateurs = Utilisateur::paginate(20);
+        $utilisateurs = Utilisateur::masquerSysteme()
+            ->when(!auth()->user()?->isSuperAdmin(), fn ($q) => $q->where('role', '!=', 'admin'))
+            ->paginate(20);
         return view('admin.utilisateurs.index', compact('utilisateurs'));
     }
     
@@ -70,25 +73,30 @@ class AdminController extends Controller
      */
     public function storeUtilisateur(Request $request)
     {
+        $rolesAutorises = $this->rolesUtilisateurAutorises();
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
             'email' => 'required|email|unique:utilisateurs,email|max:191',
             'password' => 'required|string|min:8|confirmed',
-            'role' => 'required|in:admin,teacher,student,parent',
+            'role' => 'required|in:' . implode(',', $rolesAutorises),
             'telephone' => 'nullable|string|max:20',
             'adresse' => 'nullable|string',
             'date_naissance' => 'nullable|date',
             'lieu_naissance' => 'nullable|string|max:255',
             'sexe' => 'nullable|in:M,F',
         ]);
+
+        if ($request->role === 'admin') {
+            Utilisateur::abortUnlessCanCreatePrincipalAdmin();
+        }
         
-        Utilisateur::create([
-            'name' => $request->prenom . ' ' . $request->nom,
+        $utilisateur = Utilisateur::create([
             'nom' => $request->nom,
             'prenom' => $request->prenom,
             'email' => $request->email,
-            'password' => bcrypt($request->password),
+            'password' => $request->password,
             'role' => $request->role,
             'telephone' => $request->telephone,
             'adresse' => $request->adresse,
@@ -97,9 +105,15 @@ class AdminController extends Controller
             'sexe' => $request->sexe,
             'actif' => true,
         ]);
+
+        if ($request->role === 'admin') {
+            $this->assurerProfilAdminPrincipal($utilisateur);
+        }
         
         return redirect()->route('admin.utilisateurs')
-            ->with('success', 'Utilisateur créé avec succès');
+            ->with('success', $request->role === 'admin'
+                ? 'Compte administrateur principal créé avec succès'
+                : 'Utilisateur créé avec succès');
     }
     
     /**
@@ -180,6 +194,46 @@ class AdminController extends Controller
     }
     
     /**
+     * Rôles autorisés à la création / modification d'un utilisateur.
+     */
+    private function rolesUtilisateurAutorises(?Utilisateur $utilisateur = null): array
+    {
+        $roles = ['teacher', 'student', 'parent'];
+
+        if ($utilisateur && in_array($utilisateur->role, ['personnel_admin', 'admin'], true)) {
+            $roles[] = $utilisateur->role;
+        }
+
+        if (auth()->user()?->canCreatePrincipalAdmin()) {
+            $roles[] = 'admin';
+        }
+
+        return array_values(array_unique($roles));
+    }
+
+    /**
+     * Associer le profil d'administration avec tous les droits à un admin principal.
+     */
+    private function assurerProfilAdminPrincipal(Utilisateur $utilisateur): void
+    {
+        if ($utilisateur->personnelAdministration) {
+            return;
+        }
+
+        $permissions = (new AdminAccountController())->getAllPermissionKeys();
+
+        PersonnelAdministration::create([
+            'utilisateur_id' => $utilisateur->id,
+            'poste' => 'Administrateur Principal',
+            'departement' => 'Direction',
+            'date_embauche' => now(),
+            'statut' => 'actif',
+            'permissions' => $permissions,
+            'observations' => 'Administrateur principal : tous les droits, sauf voir le compte système et créer un autre administrateur principal.',
+        ]);
+    }
+
+    /**
      * Mettre à jour le fichier .env
      */
     private function updateEnv($data)
@@ -209,6 +263,7 @@ class AdminController extends Controller
      */
     public function editUtilisateur(Utilisateur $utilisateur)
     {
+        Utilisateur::abortIfSystemAdmin($utilisateur);
         return view('admin.utilisateurs.edit', compact('utilisateur'));
     }
     
@@ -217,17 +272,25 @@ class AdminController extends Controller
      */
     public function updateUtilisateur(Request $request, Utilisateur $utilisateur)
     {
+        Utilisateur::abortIfSystemAdmin($utilisateur);
+
+        $rolesAutorises = $this->rolesUtilisateurAutorises($utilisateur);
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
             'email' => 'required|email|max:191|unique:utilisateurs,email,' . $utilisateur->id,
-            'role' => 'required|in:admin,teacher,student,parent',
+            'role' => 'required|in:' . implode(',', $rolesAutorises),
             'telephone' => 'nullable|string|max:20',
             'adresse' => 'nullable|string',
             'date_naissance' => 'nullable|date',
             'lieu_naissance' => 'nullable|string|max:255',
             'sexe' => 'nullable|in:M,F',
         ]);
+
+        if ($request->role === 'admin' && !$utilisateur->isPrincipalAdmin()) {
+            Utilisateur::abortUnlessCanCreatePrincipalAdmin();
+        }
         
         // Si un nouveau mot de passe est fourni
         if ($request->filled('password')) {
@@ -235,10 +298,9 @@ class AdminController extends Controller
                 'password' => 'required|string|min:8|confirmed',
             ]);
             
-            $utilisateur->password = bcrypt($request->password);
+            $utilisateur->password = $request->password;
         }
         
-        $utilisateur->name = $request->prenom . ' ' . $request->nom;
         $utilisateur->nom = $request->nom;
         $utilisateur->prenom = $request->prenom;
         $utilisateur->email = $request->email;
@@ -249,6 +311,10 @@ class AdminController extends Controller
         $utilisateur->lieu_naissance = $request->lieu_naissance;
         $utilisateur->sexe = $request->sexe;
         $utilisateur->save();
+
+        if ($utilisateur->isPrincipalAdmin()) {
+            $this->assurerProfilAdminPrincipal($utilisateur);
+        }
         
         return redirect()->route('admin.utilisateurs')
             ->with('success', 'Utilisateur mis à jour avec succès');
@@ -259,75 +325,19 @@ class AdminController extends Controller
      */
     public function destroyUtilisateur(Utilisateur $utilisateur)
     {
-        // Vérifier que l'utilisateur n'est pas l'administrateur actuel
-        if (auth()->id() === $utilisateur->id && $utilisateur->role === 'admin') {
-            return redirect()->route('admin.utilisateurs')
-                ->with('error', 'Vous ne pouvez pas supprimer votre propre compte administrateur');
-        }
-        
+        Utilisateur::abortIfSystemAdmin($utilisateur);
+
         try {
-            // Gérer les contraintes de clés étrangères avant suppression
             DB::beginTransaction();
-            
-            // Mettre à jour les dépenses qui référencent cet utilisateur
-            DB::table('depenses')
-                ->where('approuve_par', $utilisateur->id)
-                ->update(['approuve_par' => null]);
-                
-            DB::table('depenses')
-                ->where('paye_par', $utilisateur->id)
-                ->update(['paye_par' => null]);
-            
-            // Mettre à jour les entrées qui référencent cet utilisateur
-            DB::table('entrees')
-                ->where('enregistre_par', $utilisateur->id)
-                ->update(['enregistre_par' => null]);
-            
-            // Mettre à jour les paiements qui référencent cet utilisateur
-            DB::table('paiements')
-                ->where('encaisse_par', $utilisateur->id)
-                ->update(['encaisse_par' => null]);
-            
-            // Mettre à jour les absences qui référencent cet utilisateur
-            DB::table('absences')
-                ->where('saisi_par', $utilisateur->id)
-                ->update(['saisi_par' => null]);
-            
-            // Mettre à jour les salaires qui référencent cet utilisateur
-            DB::table('salaires_enseignants')
-                ->where('calcule_par', $utilisateur->id)
-                ->update(['calcule_par' => null]);
-                
-            DB::table('salaires_enseignants')
-                ->where('valide_par', $utilisateur->id)
-                ->update(['valide_par' => null]);
-                
-            DB::table('salaires_enseignants')
-                ->where('paye_par', $utilisateur->id)
-                ->update(['paye_par' => null]);
-            
-            // Mettre à jour les cartes scolaires qui référencent cet utilisateur
-            DB::table('cartes_scolaires')
-                ->where('emise_par', $utilisateur->id)
-                ->update(['emise_par' => null]);
-                
-            DB::table('cartes_scolaires')
-                ->where('validee_par', $utilisateur->id)
-                ->update(['validee_par' => null]);
-            
-            // Supprimer les messages envoyés et reçus par cet utilisateur
-            DB::table('messages')
-                ->where('expediteur_id', $utilisateur->id)
-                ->orWhere('destinataire_id', $utilisateur->id)
-                ->delete();
-            
-            // Supprimer la photo de profil si elle existe
+
+            $utilisateur->detacherReferencesAvantSuppression();
+
             if ($utilisateur->photo_profil) {
                 Storage::disk('public')->delete($utilisateur->photo_profil);
             }
-            
+
             $utilisateur->delete();
-            
+
             DB::commit();
             
             return redirect()->route('admin.utilisateurs')
@@ -346,11 +356,7 @@ class AdminController extends Controller
      */
     public function toggleUtilisateur(Utilisateur $utilisateur)
     {
-        // Vérifier que l'utilisateur n'est pas l'administrateur actuel
-        if (auth()->id() === $utilisateur->id && $utilisateur->role === 'admin') {
-            return redirect()->route('admin.utilisateurs')
-                ->with('error', 'Vous ne pouvez pas désactiver votre propre compte administrateur');
-        }
+        Utilisateur::abortIfSystemAdmin($utilisateur);
         
         $utilisateur->actif = !$utilisateur->actif;
         $utilisateur->save();

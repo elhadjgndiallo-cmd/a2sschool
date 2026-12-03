@@ -365,12 +365,26 @@
             /* Ne pas fermer le collapse si le dropdown est ouvert */
         }
         
-        /* Laisser Bootstrap gérer la position/z-index des modals */
-        
-        /* Désactiver l'assombrissement (gris) du fond quand un modal s'affiche */
+        /* Modals au-dessus du menu fixe et du sidebar */
+        .modal {
+            z-index: 2000 !important;
+        }
+        .modal-backdrop {
+            z-index: 1990 !important;
+        }
+        .modal-dialog {
+            margin-top: 5.5rem;
+        }
+        @media (min-width: 576px) {
+            .modal-dialog {
+                margin-top: 5.5rem;
+            }
+        }
+
+        /* Fond léger pour que les clics restent sur la fenêtre */
         .modal-backdrop.show {
-            opacity: 0 !important; /* pas d'opacité -> pas de gris */
-            background: transparent !important;
+            opacity: 0.45 !important;
+            background: #000 !important;
         }
         
         .card {
@@ -578,24 +592,10 @@
                             </a>
                         </li>
                         @endif
-                        @if(auth()->user()->hasPermission('classes.view'))
-                        <li class="nav-item">
-                            <a class="nav-link" href="{{ route('classes.index') }}" data-menu="classes">
-                                <i class="fas fa-school me-1"></i>Classes
-                            </a>
-                        </li>
-                        @endif
                         @if(auth()->user()->hasPermission('eleves.view'))
                         <li class="nav-item">
                             <a class="nav-link" href="{{ route('eleves.index') }}" data-menu="eleves">
                                 <i class="fas fa-user-graduate me-1"></i>Élèves
-                            </a>
-                        </li>
-                        @endif
-                        @if(auth()->user()->hasPermission('matieres.view'))
-                        <li class="nav-item">
-                            <a class="nav-link" href="{{ route('matieres.index') }}" data-menu="matieres">
-                                <i class="fas fa-book me-1"></i>Matières
                             </a>
                         </li>
                         @endif
@@ -627,18 +627,16 @@
                             </a>
                         </li>
                         @endif
-                        @if(auth()->user()->hasPermission('messages.view'))
-                        <li class="nav-item">
-                            <a class="nav-link" href="{{ route('admin.notifications.index') }}" data-menu="admin-messages">
-                                <i class="fas fa-envelope me-1"></i>Messages Parents
-                            </a>
-                        </li>
-                        @endif
                     @endif
                     
                     
                     <!-- Menu Profil visible pour tous les utilisateurs avec permissions -->
-                    @if(auth()->user()->canAccessAdmin() && auth()->user()->hasPermission('etablissement.view'))
+                    @if(auth()->user()->canAccessAdmin() && (
+                        auth()->user()->hasPermission('etablissement.view')
+                        || auth()->user()->hasPermission('classes.view')
+                        || auth()->user()->hasPermission('matieres.view')
+                        || auth()->user()->hasPermission('messages.view')
+                    ))
                         <li class="nav-item">
                             <a class="nav-link" href="{{ route('etablissement.informations') }}" data-menu="parametres">
                                 <i class="fas fa-cog me-1"></i>Paramètres
@@ -650,6 +648,11 @@
                         <li class="nav-item">
                             <a class="nav-link" href="#" data-menu="mes-classes">
                                 <i class="fas fa-clipboard-list me-1"></i>Mes Classes
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="{{ route('teacher.mes-absences') }}" data-menu="mes-absences">
+                                <i class="fas fa-user-clock me-1"></i>Mes absences
                             </a>
                         </li>
                     @endif
@@ -700,9 +703,10 @@
                                 <i class="fas fa-user me-1"></i>
                             @endif
                             <span class="user-fullname">{{ auth()->user()->nom }} {{ auth()->user()->prenom }}</span>
-                            <span class="badge bg-light text-dark ms-2">{{ ucfirst(auth()->user()->role) }}</span>
+                            <span class="badge bg-light text-dark ms-2">{{ auth()->user()->isSuperAdmin() ? 'Système' : ucfirst(auth()->user()->role) }}</span>
                         </a>
                         <ul class="dropdown-menu dropdown-menu-end" id="profileDropdownMenu">
+                            <li><a class="dropdown-item" href="{{ route('profil.edit') }}"><i class="fas fa-user-edit me-2"></i>Mon profil</a></li>
                             @if(auth()->user()->canAccessAdmin() && auth()->user()->hasPermission('etablissement.view'))
                             <li><a class="dropdown-item" href="{{ route('etablissement.informations') }}"><i class="fas fa-cog me-2"></i>Paramètres</a></li>
                             @endif
@@ -901,6 +905,10 @@
                     { href: '{{ route("teacher.classes") }}', icon: 'fas fa-calendar-times', text: 'Saisir Absences' },
                     { href: '{{ route("teacher.classes") }}', icon: 'fas fa-history', text: 'Historique Absences' }
                 ],
+                'mes-absences': [
+                    { href: '{{ route("teacher.mes-absences") }}', icon: 'fas fa-list', text: 'Mon historique' },
+                    { href: '{{ route("teacher.mes-absences.declarer") }}', icon: 'fas fa-plus', text: 'Déclarer une absence' }
+                ],
                 'parent-notes': [
                     { href: '{{ route("parent.notes.index") }}', icon: 'fas fa-list', text: 'Toutes les Notes' },
                     { href: '{{ route("parent.notes.index") }}', icon: 'fas fa-chart-line', text: 'Bulletins' }
@@ -1011,7 +1019,10 @@
             
             // Restaurer l'état du menu actif depuis le localStorage
             function restoreActiveMenu() {
-                const savedMenu = localStorage.getItem('activeMenu');
+                let savedMenu = localStorage.getItem('activeMenu');
+                if (['classes', 'matieres', 'admin-messages'].includes(savedMenu)) {
+                    savedMenu = 'parametres';
+                }
                 if (savedMenu && submenus[savedMenu]) {
                     const menuLink = document.querySelector(`[data-menu="${savedMenu}"]`);
                     if (menuLink) {

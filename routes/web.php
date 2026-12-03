@@ -5,6 +5,7 @@ use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\NoteController;
 use App\Http\Controllers\AbsenceController;
+use App\Http\Controllers\AbsenceEnseignantController;
 use App\Http\Controllers\EnseignantController;
 use App\Http\Controllers\EleveController;
 use App\Http\Controllers\MatiereController;
@@ -35,8 +36,7 @@ Route::get('/', function () {
     }
     
     // Vérifier si un admin existe
-    $adminExists = \App\Models\Utilisateur::where('role', 'admin')
-        ->orWhere('role', 'personnel_admin')
+    $adminExists = \App\Models\Utilisateur::whereIn('role', ['super_admin', 'admin', 'personnel_admin'])
         ->exists();
     
     if (!$adminExists) {
@@ -178,8 +178,10 @@ Route::middleware('guest')->group(function () {
 
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout')->middleware('auth');
 
-// Routes pour le changement de mot de passe
+// Routes pour le profil et le changement de mot de passe
 Route::middleware('auth')->group(function () {
+    Route::get('/profil', [\App\Http\Controllers\ProfilController::class, 'edit'])->name('profil.edit');
+    Route::put('/profil', [\App\Http\Controllers\ProfilController::class, 'update'])->name('profil.update');
     Route::get('/change-password', [\App\Http\Controllers\PasswordController::class, 'showChangePasswordForm'])->name('password.change.form');
     Route::post('/change-password', [\App\Http\Controllers\PasswordController::class, 'changePassword'])->name('password.change');
 });
@@ -268,6 +270,9 @@ Route::middleware('auth')->group(function () {
         
         // Routes pour les tests mensuels
         Route::get('/notes/mensuel', [NoteController::class, 'mensuelIndex'])->name('notes.mensuel.index')->middleware('check.permission:notes.view');
+        Route::get('/notes/mensuel/fusion', [NoteController::class, 'mensuelFusion'])->name('notes.mensuel.fusion')->middleware('check.permission:notes.view');
+        Route::get('/notes/mensuel/resultats-fusion', [NoteController::class, 'mensuelResultatsFusion'])->name('notes.mensuel.resultats-fusion')->middleware('check.permission:notes.view');
+        Route::get('/notes/mensuel/resultats-fusion/imprimer', [NoteController::class, 'mensuelResultatsFusionImprimer'])->name('notes.mensuel.resultats-fusion.imprimer')->middleware('check.permission:notes.view');
         Route::get('/notes/mensuel/classe/{classe}', [NoteController::class, 'mensuelClasse'])->name('notes.mensuel.classe')->middleware('check.permission:notes.view');
         Route::get('/notes/mensuel/saisir/{classe}', [NoteController::class, 'mensuelSaisir'])->name('notes.mensuel.saisir')->middleware('check.permission:notes.create');
         Route::post('/notes/mensuel', [NoteController::class, 'mensuelStore'])->name('notes.mensuel.store')->middleware('check.permission:notes.create');
@@ -301,6 +306,22 @@ Route::middleware('auth')->group(function () {
         Route::get('/absences/rapport/{classe}', [AbsenceController::class, 'rapportClasse'])->name('absences.rapport');
         Route::post('/absences/{absence}/notifier', [AbsenceController::class, 'notifierParents'])->name('absences.notifier');
         Route::get('/absences/statistiques', [AbsenceController::class, 'statistiques'])->name('absences.statistiques');
+    });
+
+    // Absences des enseignants (admin / personnel)
+    Route::middleware('role:admin,personnel_admin')->group(function () {
+        Route::get('/absences-enseignants', [AbsenceEnseignantController::class, 'index'])->name('absences-enseignants.index')->middleware('check.permission:absences-enseignants.view');
+        Route::get('/absences-enseignants/statistiques', [AbsenceEnseignantController::class, 'statistiques'])->name('absences-enseignants.statistiques')->middleware('check.permission:absences-enseignants.view');
+        Route::get('/absences-enseignants/saisir', [AbsenceEnseignantController::class, 'saisir'])->name('absences-enseignants.saisir')->middleware('check.permission:absences-enseignants.create');
+        Route::get('/absences-enseignants/cours', [AbsenceEnseignantController::class, 'cours'])->name('absences-enseignants.cours')->middleware('check.permission:absences-enseignants.view');
+        Route::post('/absences-enseignants', [AbsenceEnseignantController::class, 'store'])->name('absences-enseignants.store')->middleware('check.permission:absences-enseignants.create');
+        Route::post('/absences-enseignants/journee', [AbsenceEnseignantController::class, 'storeJournee'])->name('absences-enseignants.journee')->middleware('check.permission:absences-enseignants.create');
+        Route::get('/absences-enseignants/enseignant/{enseignant}', [AbsenceEnseignantController::class, 'ficheEnseignant'])->name('absences-enseignants.fiche')->middleware('check.permission:absences-enseignants.view');
+        Route::get('/absences-enseignants/{absenceEnseignant}', [AbsenceEnseignantController::class, 'show'])->name('absences-enseignants.show')->middleware('check.permission:absences-enseignants.view');
+        Route::post('/absences-enseignants/{absenceEnseignant}/justifier', [AbsenceEnseignantController::class, 'justifier'])->name('absences-enseignants.justifier')->middleware('check.permission:absences-enseignants.edit');
+        Route::post('/absences-enseignants/{absenceEnseignant}/valider', [AbsenceEnseignantController::class, 'valider'])->name('absences-enseignants.valider')->middleware('check.permission:absences-enseignants.edit');
+        Route::post('/absences-enseignants/{absenceEnseignant}/refuser', [AbsenceEnseignantController::class, 'refuser'])->name('absences-enseignants.refuser')->middleware('check.permission:absences-enseignants.edit');
+        Route::delete('/absences-enseignants/{absenceEnseignant}', [AbsenceEnseignantController::class, 'destroy'])->name('absences-enseignants.destroy')->middleware('check.permission:absences-enseignants.delete');
     });
     
     // Routes pour la gestion des enseignants (Admin seulement)
@@ -898,6 +919,8 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         // Gestion des comptes administrateurs
         Route::get('accounts', [\App\Http\Controllers\AdminAccountController::class, 'index'])->name('admin.accounts.index')->middleware('check.permission:admin.accounts.view');
         Route::get('accounts/create', [\App\Http\Controllers\AdminAccountController::class, 'create'])->name('admin.accounts.create')->middleware('check.permission:admin.accounts.create');
+        Route::get('accounts/create-principal', [\App\Http\Controllers\AdminAccountController::class, 'createPrincipal'])->name('admin.accounts.create-principal');
+        Route::post('accounts/store-principal', [\App\Http\Controllers\AdminAccountController::class, 'storePrincipal'])->name('admin.accounts.store-principal');
         Route::post('accounts', [\App\Http\Controllers\AdminAccountController::class, 'store'])->name('admin.accounts.store')->middleware('check.permission:admin.accounts.create');
         Route::get('accounts/{adminAccount}', [\App\Http\Controllers\AdminAccountController::class, 'show'])->name('admin.accounts.show')->middleware('check.permission:admin.accounts.view');
         Route::get('accounts/{adminAccount}/edit', [\App\Http\Controllers\AdminAccountController::class, 'edit'])->name('admin.accounts.edit')->middleware('check.permission:admin.accounts.edit');
@@ -969,7 +992,8 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         Route::delete('eleves/{eleve}/permanent', [EleveController::class, 'deletePermanently'])->name('eleves.delete-permanent')->middleware('check.permission:eleves.delete');
         Route::post('/eleves/{eleve}/reset-password', [EleveController::class, 'resetPassword'])->name('eleves.reset-password')->middleware('check.permission:eleves.edit');
         Route::post('/eleves/{eleve}/add-parent', [EleveController::class, 'addParent'])->name('eleves.add-parent')->middleware('check.permission:eleves.edit');
-        Route::delete('/eleves/{eleve}/photo', [EleveController::class, 'deletePhoto'])->name('eleves.delete-photo');
+        Route::post('/eleves/{eleve}/photo', [EleveController::class, 'uploadPhoto'])->name('eleves.upload-photo')->middleware('check.permission:eleves.edit');
+        Route::delete('/eleves/{eleve}/photo', [EleveController::class, 'deletePhoto'])->name('eleves.delete-photo')->middleware('check.permission:eleves.edit');
         Route::patch('/eleves/{eleve}/reactivate', [EleveController::class, 'reactivate'])->name('eleves.reactivate');
         Route::patch('/eleves/{eleve}/deactivate', [EleveController::class, 'deactivate'])->name('eleves.deactivate');
         Route::post('/eleves/store-step', [EleveController::class, 'storeStep'])->name('eleves.store-step');
@@ -1137,7 +1161,8 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         Route::post('/recus-rappel', [\App\Http\Controllers\RecuRappelController::class, 'store'])->name('recus-rappel.store')->middleware('check.permission:paiements.create');
         Route::get('/recus-rappel/search-eleves', [\App\Http\Controllers\RecuRappelController::class, 'searchEleves'])->name('recus-rappel.search-eleves')->middleware('check.permission:paiements.create');
         Route::get('/recus-rappel/eleve/{eleve}/frais', [\App\Http\Controllers\RecuRappelController::class, 'getFraisEleve'])->name('recus-rappel.frais-eleve')->middleware('check.permission:paiements.create');
-        Route::get('/recus-rappel/depuis-impayes', [\App\Http\Controllers\RecuRappelController::class, 'creerDepuisImpayes'])->name('recus-rappel.depuis-impayes')->middleware('check.permission:paiements.create');
+        Route::post('/recus-rappel/depuis-impayes', [\App\Http\Controllers\RecuRappelController::class, 'creerDepuisImpayes'])->name('recus-rappel.depuis-impayes')->middleware('check.permission:paiements.create');
+        Route::post('/recus-rappel/lot-depuis-impayes', [\App\Http\Controllers\RecuRappelController::class, 'creerLotDepuisImpayes'])->name('recus-rappel.lot-depuis-impayes')->middleware('check.permission:paiements.create');
         Route::get('/recus-rappel/{recuRappel}', [\App\Http\Controllers\RecuRappelController::class, 'show'])->name('recus-rappel.show')->middleware('check.permission:paiements.view');
         Route::get('/recus-rappel/{recuRappel}/edit', [\App\Http\Controllers\RecuRappelController::class, 'edit'])->name('recus-rappel.edit')->middleware('check.permission:paiements.edit');
         Route::put('/recus-rappel/{recuRappel}', [\App\Http\Controllers\RecuRappelController::class, 'update'])->name('recus-rappel.update')->middleware('check.permission:paiements.edit');
@@ -1179,7 +1204,7 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         Route::get('/depenses/{depense}', [DepenseController::class, 'show'])->name('depenses.show');
         Route::get('/depenses/{depense}/edit', [DepenseController::class, 'edit'])->name('depenses.edit');
         Route::put('/depenses/{depense}', [DepenseController::class, 'update'])->name('depenses.update');
-        Route::delete('/depenses/{depense}', [DepenseController::class, 'destroy'])->name('depenses.destroy');
+        Route::delete('/depenses/{depense}', [DepenseController::class, 'destroy'])->name('depenses.destroy')->middleware('check.permission:depenses.delete');
         Route::post('/depenses/{depense}/approuver', [DepenseController::class, 'approuver'])->name('depenses.approuver');
         Route::get('/depenses/{depense}/payer', [DepenseController::class, 'payer'])->name('depenses.payer');
         Route::post('/depenses/{depense}/enregistrer-paiement', [DepenseController::class, 'enregistrerPaiement'])->name('depenses.enregistrer-paiement');
@@ -1218,6 +1243,7 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         Route::get('/salaires/bons/{bon}', [\App\Http\Controllers\BonSalaireEnseignantController::class, 'show'])->name('salaires.bons.show')->middleware('check.permission:salaires.view');
         Route::delete('/salaires/bons/{bon}', [\App\Http\Controllers\BonSalaireEnseignantController::class, 'destroy'])->name('salaires.bons.destroy')->middleware('check.permission:salaires.delete');
         Route::get('/salaires/create', [SalaireEnseignantController::class, 'create'])->name('salaires.create')->middleware('check.permission:salaires.create');
+        Route::get('/salaires/heures-restantes', [SalaireEnseignantController::class, 'heuresRestantes'])->name('salaires.heures-restantes')->middleware('check.permission:salaires.create');
         Route::post('/salaires', [SalaireEnseignantController::class, 'store'])->name('salaires.store')->middleware('check.permission:salaires.create');
         Route::get('/salaires/{salaire}', [SalaireEnseignantController::class, 'show'])->name('salaires.show')->middleware('check.permission:salaires.view');
         Route::get('/salaires/{salaire}/edit', [SalaireEnseignantController::class, 'edit'])->name('salaires.edit')->middleware('check.permission:salaires.edit');
@@ -1262,6 +1288,7 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
     Route::middleware('role:admin,personnel_admin')->group(function () {
         // Routes spécifiques AVANT les routes resource pour éviter les conflits
         Route::get('/cartes-scolaires/imprimer-plusieurs', [CarteScolaireController::class, 'imprimerPlusieurs'])->name('cartes-scolaires.imprimer-plusieurs');
+        Route::post('/cartes-scolaires/renouveler-plusieurs', [CarteScolaireController::class, 'renouvelerPlusieurs'])->name('cartes-scolaires.renouveler-plusieurs');
         Route::get('/cartes-scolaires/{cartes_scolaire}/imprimer', [CarteScolaireController::class, 'imprimer'])->name('cartes-scolaires.imprimer');
         Route::get('/cartes-scolaires/{cartes_scolaire}/renouveler', [CarteScolaireController::class, 'renouveler'])->name('cartes-scolaires.renouveler');
         Route::post('/cartes-scolaires/{cartes_scolaire}/traiter-renouvellement', [CarteScolaireController::class, 'traiterRenouvellement'])->name('cartes-scolaires.traiter-renouvellement');
@@ -1357,6 +1384,11 @@ Route::prefix('teacher')->name('teacher.')->middleware(['auth', 'role:teacher'])
         Route::get('/classes/{classe}/saisir-absences', [\App\Http\Controllers\TeacherController::class, 'saisirAbsences'])->name('saisir-absences');
         Route::post('/classes/{classe}/enregistrer-absences', [\App\Http\Controllers\TeacherController::class, 'enregistrerAbsences'])->name('enregistrer-absences');
         Route::get('/classes/{classe}/historique-absences', [\App\Http\Controllers\TeacherController::class, 'historiqueAbsences'])->name('historique-absences');
+
+        Route::get('/mes-absences', [AbsenceEnseignantController::class, 'mesAbsences'])->name('mes-absences');
+        Route::get('/mes-absences/declarer', [AbsenceEnseignantController::class, 'createDeclaration'])->name('mes-absences.declarer');
+        Route::post('/mes-absences', [AbsenceEnseignantController::class, 'storeDeclaration'])->name('mes-absences.store');
+        Route::delete('/mes-absences/{absenceEnseignant}', [AbsenceEnseignantController::class, 'annulerDeclaration'])->name('mes-absences.annuler');
         
         // Notes (nouvelles routes)
         Route::get('/notes/classe/{classe}', [\App\Http\Controllers\TeacherController::class, 'saisirNotes'])->name('notes.classe');

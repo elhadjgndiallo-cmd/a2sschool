@@ -73,8 +73,9 @@ class PermissionHelper
             'enseignants' => [
                 ['href' => $getRoute('enseignants.create'), 'icon' => 'fas fa-user-plus', 'text' => 'Inscription', 'permission' => 'enseignants.create'],
                 ['href' => $getRoute('enseignants.index'), 'icon' => 'fas fa-list', 'text' => 'Liste', 'permission' => 'enseignants.view'],
+                ['href' => $getRoute('absences-enseignants.index'), 'icon' => 'fas fa-user-clock', 'text' => 'Absence', 'permission' => 'absences-enseignants.view'],
                 ['href' => $getRoute('salaires.index'), 'icon' => 'fas fa-coins', 'text' => 'Salaire', 'permission' => 'salaires.view'],
-                ['href' => $getRoute('cartes-enseignants.index'), 'icon' => 'fas fa-id-badge', 'text' => 'Cartes Enseignants', 'permission' => 'cartes-enseignants.view']
+                ['href' => $getRoute('cartes-enseignants.index'), 'icon' => 'fas fa-id-badge', 'text' => 'Carte', 'permission' => 'cartes-enseignants.view']
             ],
             'eleves' => [
                 ['href' => $getRoute('eleves.index'), 'icon' => 'fas fa-list', 'text' => 'Liste', 'permission' => 'eleves.view'],
@@ -109,11 +110,14 @@ class PermissionHelper
                 ['href' => $getRoute('etablissement.informations'), 'icon' => 'fas fa-info-circle', 'text' => 'Informations', 'permission' => 'etablissement.view'],
                 ['href' => $getRoute('etablissement.responsabilites'), 'icon' => 'fas fa-users-cog', 'text' => 'Responsabilités', 'permission' => 'etablissement.view'],
                 ['href' => $getRoute('annees-scolaires.index'), 'icon' => 'fas fa-calendar-alt', 'text' => 'Année Scolaire', 'permission' => 'annees_scolaires.view'],
-                ['href' => $getRoute('classes.index'), 'icon' => 'fas fa-chalkboard-teacher', 'text' => 'Classes', 'permission' => 'classes.view'],
+                ['href' => $getRoute('classes.index'), 'icon' => 'fas fa-school', 'text' => 'Classes', 'permission' => 'classes.view'],
+                ['href' => $getRoute('matieres.index'), 'icon' => 'fas fa-book', 'text' => 'Matières', 'permission' => 'matieres.view'],
+                ['href' => $getRoute('admin.notifications.index'), 'icon' => 'fas fa-envelope', 'text' => 'Messages Parents', 'permission' => 'messages.view'],
                 ['href' => $getRoute('tarifs.tableau'), 'icon' => 'fas fa-chart-line', 'text' => 'Tableau des Tarifs', 'permission' => 'tarifs.view'],
                 ['href' => $getRoute('evenements.index'), 'icon' => 'fas fa-calendar-check', 'text' => 'Événements', 'permission' => 'evenements.view'],
                 ['href' => $getRoute('evenements.create'), 'icon' => 'fas fa-plus', 'text' => 'Créer Événement', 'permission' => 'evenements.create'],
                 ['href' => $getRoute('admin.accounts.index'), 'icon' => 'fas fa-user-shield', 'text' => 'Comptes Administrateurs', 'permission' => 'admin.accounts.view'],
+                ['href' => $getRoute('admin.accounts.create-principal'), 'icon' => 'fas fa-user-plus', 'text' => 'Créer admin principal', 'permission' => 'admin.accounts.create', 'super_admin_only' => true],
                 ['href' => $getRoute('parametres.couleurs.index'), 'icon' => 'fas fa-palette', 'text' => 'Personnalisation des couleurs', 'permission' => 'etablissement.view']
             ]
         ];
@@ -125,6 +129,10 @@ class PermissionHelper
         $filteredSubmenus = [];
         
         foreach ($allSubmenus[$menuType] as $submenu) {
+            if (!empty($submenu['super_admin_only']) && !$user->isSuperAdmin()) {
+                continue;
+            }
+
             // Si pas de permission requise ou si l'utilisateur a la permission ou est admin
             if (!$submenu['permission'] || $user->hasPermission($submenu['permission']) || $user->isAdmin()) {
                 $filteredSubmenus[] = $submenu;

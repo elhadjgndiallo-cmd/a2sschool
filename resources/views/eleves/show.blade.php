@@ -101,6 +101,13 @@
 </div>
 @endif
 
+@if(session('error'))
+<div class="alert alert-danger alert-dismissible fade show" role="alert">
+    {{ session('error') }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+@endif
+
 @php
     $parent = $eleve->parents->first();
     $parentUser = $parent && isset($parent->utilisateur) ? $parent->utilisateur : null;
@@ -481,52 +488,46 @@
 </div>
 <!-- Fin de la section Parents / Tuteurs -->
 
-<!-- Paiements et Frais de Scolarité - En dessous de la section Parents / Tuteurs -->
+<!-- Factures de l'élève -->
 <div class="card mb-4">
 	<div class="card-header bg-warning text-dark d-flex justify-content-between align-items-center">
 		<h5 class="mb-0">Paiements et Frais de Scolarité</h5>
-		<a href="{{ route('paiements.index') }}" class="btn btn-sm btn-light">
-			<i class="fas fa-receipt me-1"></i> Aller aux paiements
-		</a>
+		@if(auth()->user()?->hasPermission('paiements.view'))
+			<a href="{{ route('factures.index') }}" class="btn btn-sm btn-light">
+				<i class="fas fa-file-invoice me-1"></i> Aller aux factures
+			</a>
+		@endif
 	</div>
 	<div class="card-body">
-		@if($eleve->fraisScolarite && $eleve->fraisScolarite->count() > 0)
+		@if(($facturesEleve ?? collect())->count() > 0)
 			<div class="table-responsive">
 				<table class="table table-striped align-middle">
 					<thead class="table-light">
 						<tr>
-							<th>Libellé</th>
+							<th>N° facture</th>
+							<th>Date</th>
 							<th class="text-end">Montant</th>
-							<th class="text-end">Payé</th>
-							<th class="text-end">Restant</th>
-							<th>Échéance</th>
-							<th>Paiements</th>
+							<th>Statut</th>
+							<th class="text-end">Action</th>
 						</tr>
 					</thead>
 					<tbody>
-					@foreach($eleve->fraisScolarite as $frais)
-						@php
-							$montantPaye = $frais->paiements->sum('montant_paye');
-							$restant = max(0, ($frais->montant ?? 0) - $montantPaye);
-						@endphp
+					@foreach($facturesEleve as $facture)
 						<tr>
-							<td>{{ $frais->libelle ?? 'Frais' }}</td>
-                            <td class="text-end">{{ number_format($frais->montant ?? 0, 0, ',', ' ') }} GNF</td>
-                            <td class="text-end text-success fw-semibold">{{ number_format($montantPaye, 0, ',', ' ') }} GNF</td>
-                            <td class="text-end {{ $restant > 0 ? 'text-danger' : 'text-success' }} fw-semibold">{{ number_format($restant, 0, ',', ' ') }} GNF</td>
-							<td>{{ optional($frais->date_echeance)->format('d/m/Y') }}</td>
+							<td><span class="fw-semibold">{{ $facture->numero_facture }}</span></td>
+							<td>{{ optional($facture->date_facture)->format('d/m/Y') ?: '—' }}</td>
+							<td class="text-end fw-semibold">{{ number_format($facture->total, 0, ',', ' ') }} GNF</td>
 							<td>
-								@if($frais->paiements->count() > 0)
-									<ul class="mb-0 ps-3">
-										@foreach($frais->paiements as $paie)
-											<li>
-                                                <strong>{{ number_format($paie->montant_paye, 0, ',', ' ') }} GNF</strong>
-												<small class="text-muted">— {{ optional($paie->date_paiement)->format('d/m/Y') }} @if($paie->numero_recu) • Reçu {{ $paie->numero_recu }} @endif</small>
-											</li>
-										@endforeach
-									</ul>
-								@else
-									<span class="text-muted">Aucun paiement</span>
+								<span class="badge bg-{{ $facture->statutBadgeClass() }}">
+									{{ $facture->statutLibelle() }}
+								</span>
+							</td>
+							<td class="text-end">
+								@if(auth()->user()?->hasPermission('paiements.view'))
+									<a href="{{ route('factures.pdf', $facture) }}"
+									   class="btn btn-sm btn-outline-primary" target="_blank">
+										<i class="fas fa-eye me-1"></i> Voir
+									</a>
 								@endif
 							</td>
 						</tr>
@@ -537,7 +538,7 @@
 		@else
 			<p class="text-muted mb-0">
 				<i class="fas fa-info-circle me-1"></i>
-				Aucun frais de scolarité enregistré pour cet élève.
+				Aucune facture pour cet élève.
 			</p>
 		@endif
 	</div>
@@ -622,33 +623,55 @@
     </div>
 </div>
 
-<!-- Modal pour upload de photo -->
-<div class="modal fade" id="uploadPhotoModal" tabindex="-1">
-    <div class="modal-dialog">
+@push('styles')
+<style>
+@media print {
+    @page { size: A4 portrait; margin: 12mm; }
+    .no-print, .top-navbar, .sidebar, .btn, .btn-toolbar, .navbar, .sidebar-overlay { display: none !important; }
+    .main-content { margin: 0 !important; padding: 0 !important; }
+    .container-fluid { padding: 0 !important; }
+    .main-content .container-fluid > *:not(.fiche-impression) { display: none !important; }
+    .fiche-impression { display: block !important; }
+    .card, .card-header { box-shadow: none !important; border: none !important; background: transparent !important; }
+}
+.table td, .table th { vertical-align: middle; }
+.photo-dropzone {
+    border: 2px dashed #0d6efd;
+    border-radius: 10px;
+    background: #f8fbff;
+    cursor: pointer;
+}
+.photo-dropzone:hover { background: #eef6ff; }
+</style>
+@endpush
+@endsection
+
+@push('modals')
+<div class="modal fade" id="uploadPhotoModal" tabindex="-1" aria-labelledby="uploadPhotoModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title">
-                    <i class="fas fa-camera me-2"></i>
-                    Ajouter une photo de profil
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <form action="{{ route('eleves.update', $eleve->id) }}" method="POST" enctype="multipart/form-data">
+            <form id="uploadPhotoForm" action="{{ route('eleves.upload-photo', $eleve) }}" method="POST" enctype="multipart/form-data">
                 @csrf
-                @method('PUT')
+                <div class="modal-header">
+                    <h5 class="modal-title" id="uploadPhotoModalLabel">
+                        <i class="fas fa-camera me-2"></i>
+                        Ajouter une photo de profil
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button>
+                </div>
                 <div class="modal-body">
-                    <div class="mb-3">
-                        <label for="photo_profil" class="form-label">Sélectionner une photo</label>
-                        <input type="file" class="form-control" id="photo_profil" name="photo_profil" accept="image/*" required>
-                        <div class="form-text">
-                            Formats acceptés : JPG, PNG, GIF. Taille maximale : 2MB.
-                            Recommandé : 300x300 pixels.
-                        </div>
-                    </div>
-                    
-                    <!-- Prévisualisation -->
-                    <div id="preview" class="text-center" style="display: none;">
-                        <img id="preview-image" src="" alt="Prévisualisation" class="img-thumbnail rounded-circle" style="width: 100px; height: 100px; object-fit: cover;">
+                    <label for="photo_profil" class="photo-dropzone d-block text-center p-4 mb-2">
+                        <i class="fas fa-image fa-2x mb-2 d-block text-primary"></i>
+                        <span class="fw-semibold">Cliquer pour choisir une photo</span>
+                        <span id="photo_profil_name" class="d-block small text-muted mt-1">Aucun fichier sélectionné</span>
+                    </label>
+                    <input type="file" class="d-none" id="photo_profil" name="photo_profil" accept="image/*" required>
+                    <div class="form-text text-center">Formats acceptés : JPG, PNG, GIF, WEBP. Taille maximale : 2 Mo.</div>
+                    @error('photo_profil')
+                        <div class="invalid-feedback d-block text-center">{{ $message }}</div>
+                    @enderror
+                    <div id="preview" class="text-center mt-3" style="display: none;">
+                        <img id="preview-image" src="" alt="Prévisualisation" class="img-thumbnail rounded-circle" style="width: 120px; height: 120px; object-fit: cover;">
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -662,41 +685,46 @@
         </div>
     </div>
 </div>
+@endpush
 
 @push('scripts')
 <script>
-document.getElementById('photo_profil').addEventListener('change', function(e) {
-    const file = e.target.files[0];
-    if (file) {
+document.addEventListener('DOMContentLoaded', function () {
+    const input = document.getElementById('photo_profil');
+    const nameEl = document.getElementById('photo_profil_name');
+    const preview = document.getElementById('preview');
+    const previewImage = document.getElementById('preview-image');
+    const form = document.getElementById('uploadPhotoForm');
+
+    input?.addEventListener('change', function () {
+        const file = this.files[0];
+        if (!file) {
+            if (nameEl) nameEl.textContent = 'Aucun fichier sélectionné';
+            if (preview) preview.style.display = 'none';
+            return;
+        }
+        if (nameEl) nameEl.textContent = file.name;
         const reader = new FileReader();
-        reader.onload = function(e) {
-            document.getElementById('preview-image').src = e.target.result;
-            document.getElementById('preview').style.display = 'block';
+        reader.onload = function (e) {
+            if (previewImage) previewImage.src = e.target.result;
+            if (preview) preview.style.display = 'block';
         };
         reader.readAsDataURL(file);
-    } else {
-        document.getElementById('preview').style.display = 'none';
+    });
+
+    form?.addEventListener('submit', function (e) {
+        if (!input || !input.files || !input.files[0]) {
+            e.preventDefault();
+            alert('Veuillez d’abord choisir une photo.');
+        }
+    });
+
+    @if($errors->has('photo_profil'))
+    const modalEl = document.getElementById('uploadPhotoModal');
+    if (modalEl && window.bootstrap) {
+        new bootstrap.Modal(modalEl).show();
     }
+    @endif
 });
 </script>
 @endpush
-
-@push('styles')
-<style>
-/* Styles d'impression A4 pour la page Élève */
-@media print {
-    @page { size: A4 portrait; margin: 12mm; }
-    .no-print, .top-navbar, .sidebar, .btn, .btn-toolbar, .navbar, .sidebar-overlay { display: none !important; }
-    .main-content { margin: 0 !important; padding: 0 !important; }
-    .container-fluid { padding: 0 !important; }
-    /* N'afficher que la fiche d'impression */
-    .main-content .container-fluid > *:not(.fiche-impression) { display: none !important; }
-    .fiche-impression { display: block !important; }
-    /* Nettoyage visuel */
-    .card, .card-header { box-shadow: none !important; border: none !important; background: transparent !important; }
-}
-/* Garder le style existant et ajouter un léger resserrement pour la table paiements */
-.table td, .table th { vertical-align: middle; }
-</style>
-@endpush
-@endsection

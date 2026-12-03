@@ -17,9 +17,12 @@ class PersonnelAdministration extends Model
      */
     protected $table = 'personnel_administration';
 
+    public const CYCLES = ['primaire', 'college', 'lycee'];
+
     protected $fillable = [
         'utilisateur_id',
         'poste',
+        'cycle',
         'departement',
         'date_embauche',
         'salaire',
@@ -34,12 +37,20 @@ class PersonnelAdministration extends Model
         'permissions' => 'array'
     ];
 
-    /**
-     * Obtenir la clé de route pour le modèle
-     */
     public function getRouteKeyName()
     {
         return 'id';
+    }
+
+    public function resolveRouteBinding($value, $field = null)
+    {
+        $field = $field ?: $this->getRouteKeyName();
+        $found = $this->where($field, $value)->first();
+        if ($found) {
+            return $found;
+        }
+
+        return static::where('utilisateur_id', $value)->first();
     }
 
     /**
@@ -48,6 +59,24 @@ class PersonnelAdministration extends Model
     public function utilisateur(): BelongsTo
     {
         return $this->belongsTo(Utilisateur::class);
+    }
+
+    /**
+     * Exclure l'administrateur système des listes visibles.
+     */
+    public function scopeVisibleAuxAdmins($query)
+    {
+        return $query->whereHas('utilisateur', function ($q) {
+            $q->where('role', '!=', 'super_admin');
+        });
+    }
+
+    /**
+     * Interdire l'accès si ce profil est lié à l'administrateur système.
+     */
+    public function abortIfSystemAdmin(): void
+    {
+        Utilisateur::abortIfSystemAdmin($this->utilisateur);
     }
 
     /**
@@ -125,5 +154,99 @@ class PersonnelAdministration extends Model
     public function getNomCompletAttribute(): string
     {
         return $this->utilisateur->nom . ' ' . $this->utilisateur->prenom;
+    }
+
+    public static function profils(): array
+    {
+        return [
+            'censeur' => [
+                'poste' => 'Censeur',
+                'cycle' => 'lycee',
+                'label' => 'Censeur (Lycée)',
+            ],
+            'directeur_etudes' => [
+                'poste' => 'Directeur d\'études',
+                'cycle' => 'college',
+                'label' => 'Directeur d\'études (Collège)',
+            ],
+            'directeur_primaire' => [
+                'poste' => 'Directeur du primaire',
+                'cycle' => 'primaire',
+                'label' => 'Directeur du primaire',
+            ],
+        ];
+    }
+
+    public static function resoudreProfil(?string $profil, ?string $posteLibre = null): array
+    {
+        $profils = self::profils();
+        if ($profil && isset($profils[$profil])) {
+            return $profils[$profil];
+        }
+
+        return [
+            'poste' => $posteLibre ?: '',
+            'cycle' => null,
+            'label' => 'Autre',
+        ];
+    }
+
+    public static function cleProfilDepuisPoste(?string $poste): string
+    {
+        foreach (self::profils() as $cle => $profil) {
+            if (mb_strtolower(trim((string) $poste)) === mb_strtolower($profil['poste'])) {
+                return $cle;
+            }
+        }
+
+        return 'autre';
+    }
+
+    public static function permissionsParDefautCycle(): array
+    {
+        return [
+            'classes.view',
+            'classes.create',
+            'classes.edit',
+            'classes.delete',
+            'notes.view',
+            'notes.create',
+            'notes.edit',
+            'notes.delete',
+            'notes.bulletins',
+            'emplois_temps.view',
+            'emplois_temps.create',
+            'emplois_temps.edit',
+            'emplois_temps.delete',
+            'emplois-temps.view',
+            'emplois-temps.create',
+            'emplois-temps.edit',
+            'emplois-temps.delete',
+        ];
+    }
+
+    public function getCycleAttribute($value): ?string
+    {
+        return in_array($value, self::CYCLES, true) ? $value : null;
+    }
+
+    public function setCycleAttribute($value): void
+    {
+        $this->attributes['cycle'] = in_array($value, self::CYCLES, true) ? $value : null;
+    }
+
+    public function estLimiteParCycle(): bool
+    {
+        return $this->cycle !== null;
+    }
+
+    public function cycleLibelle(): string
+    {
+        return match ($this->cycle) {
+            'primaire' => 'Primaire',
+            'college' => 'Collège',
+            'lycee' => 'Lycée',
+            default => '—',
+        };
     }
 }

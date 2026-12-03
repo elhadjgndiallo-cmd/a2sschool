@@ -52,7 +52,7 @@
                         <span class="d-none d-sm-inline">Impayés mensuels par classe</span>
                         <span class="d-sm-none">Impayés mensuels</span>
                     </h3>
-                    <div class="d-flex gap-2">
+                    <div class="d-flex flex-wrap gap-2">
                         <a href="{{ route('comptabilite.index') }}" class="btn btn-outline-secondary">
                             <i class="fas fa-arrow-left me-1"></i>
                             <span class="d-none d-sm-inline">Retour</span>
@@ -64,12 +64,23 @@
                                 <span class="d-sm-none">Print</span>
                             </button>
                         @endif
+                        @if($aRecherche && $resultats->count() > 0 && auth()->user()->hasPermission('paiements.create'))
+                            <button type="button"
+                                    class="btn btn-warning"
+                                    id="btn-tous-recus-rappel"
+                                    data-nb-recus="{{ $resultats->count() }}">
+                                <i class="fas fa-bell me-1"></i>
+                                <span class="d-none d-sm-inline">Tous les reçus de rappel</span>
+                                <span class="d-sm-none">Reçus</span>
+                                <span class="badge bg-dark text-warning ms-1">{{ $resultats->count() }}</span>
+                            </button>
+                        @endif
                     </div>
                 </div>
                 <div class="card-body">
                     <form method="GET" action="{{ route('comptabilite.impayes-mensuels') }}" id="form-impayes" class="mb-0">
                         <div class="row g-2">
-                            <div class="col-12 col-sm-6 col-md-3">
+                            <div class="col-12 col-sm-6 col-md-4">
                                 <select class="form-control" id="annee_scolaire_id" name="annee_scolaire_id" onchange="this.form.submit()" title="Année scolaire">
                                     @foreach($anneesScolaires as $annee)
                                         <option value="{{ $annee->id }}" {{ (int) $anneeScolaire->id === (int) $annee->id ? 'selected' : '' }}>
@@ -78,7 +89,7 @@
                                     @endforeach
                                 </select>
                             </div>
-                            <div class="col-12 col-sm-6 col-md-3">
+                            <div class="col-12 col-sm-6 col-md-5">
                                 <select class="form-control @error('classe_id') is-invalid @enderror" id="classe_id" name="classe_id" required title="Classe">
                                     <option value="">Sélectionner une classe…</option>
                                     @foreach($classes as $classe)
@@ -88,15 +99,6 @@
                                     @endforeach
                                 </select>
                                 @error('classe_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                            </div>
-                            <div class="col-12 col-sm-6 col-md-3">
-                                <select class="form-control" id="type_frais" name="type_frais" title="Type de frais">
-                                    @foreach($typesFrais as $value => $label)
-                                        <option value="{{ $value }}" {{ ($typeFrais ?? 'scolarite') === $value ? 'selected' : '' }}>
-                                            {{ $label }}
-                                        </option>
-                                    @endforeach
-                                </select>
                             </div>
                             <div class="col-12 col-sm-6 col-md-3">
                                 <div class="d-flex gap-1">
@@ -208,7 +210,11 @@
                                                 <td>{{ $utilisateur->prenom ?? '—' }}</td>
                                                 <td>{{ $utilisateur->nom ?? '—' }}</td>
                                                 <td class="col-mois-impayes">
-                                                    {{ collect($ligne['mois_impayes'])->pluck('libelle_mois')->implode(', ') }}
+                                                    <div class="mois-impayes-list">
+                                                        @foreach($ligne['mois_impayes'] as $moisImpaye)
+                                                            <span class="mois-badge">{{ $moisImpaye['libelle_mois'] ?? $moisImpaye['libelle'] }}</span>
+                                                        @endforeach
+                                                    </div>
                                                 </td>
                                                 <td class="text-center">{{ $ligne['nombre_mois'] }}</td>
                                                 <td class="text-end fw-semibold">
@@ -216,16 +222,14 @@
                                                 </td>
                                                 <td class="no-print text-center">
                                                     @if(auth()->user()->hasPermission('paiements.create'))
-                                                        <a href="{{ route('recus-rappel.depuis-impayes', [
-                                                                'eleve_id' => $eleve->id,
-                                                                'type_frais' => $typeFrais,
-                                                                'mois' => $moisImpayesEleve,
-                                                            ]) }}"
-                                                           class="btn btn-sm btn-outline-warning"
-                                                           title="Reçu de rappel de paiement"
-                                                           target="_blank">
+                                                        <button type="button"
+                                                                class="btn btn-sm btn-outline-warning btn-recu-eleve"
+                                                                title="Reçu de rappel de paiement"
+                                                                data-eleve-id="{{ $eleve->id }}"
+                                                                data-eleve-nom="{{ trim(($utilisateur->prenom ?? '') . ' ' . ($utilisateur->nom ?? '')) }}"
+                                                                data-mois="{{ implode(',', $moisImpayesEleve) }}">
                                                             <i class="fas fa-bell"></i>
-                                                        </a>
+                                                        </button>
                                                     @endif
                                                 </td>
                                             </tr>
@@ -254,6 +258,50 @@
         </div>
     @endif
 </div>
+
+@if($aRecherche && $resultats->count() > 0 && auth()->user()->hasPermission('paiements.create'))
+@push('modals')
+<div class="modal fade" id="modalDateEcheance" tabindex="-1" aria-labelledby="modalDateEcheanceLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form method="POST"
+                  id="formRecusRappel"
+                  action="{{ route('recus-rappel.lot-depuis-impayes') }}"
+                  target="_blank">
+                @csrf
+                <input type="hidden" name="annee_scolaire_id" value="{{ $anneeScolaire->id }}">
+                <input type="hidden" name="classe_id" value="{{ $classeId }}">
+                <div id="recuMoisFields"></div>
+                <div id="recuEleveFields"></div>
+                <div class="modal-header">
+                    <h5 class="modal-title" id="modalDateEcheanceLabel">Date d'échéance</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-3" id="recuEcheanceHint">Indiquez la date d'échéance avant de générer les reçus.</p>
+                    <label for="date_echeance_recu" class="form-label">Date d'échéance <span class="text-danger">*</span></label>
+                    <input type="date"
+                           name="date_echeance"
+                           id="date_echeance_recu"
+                           class="form-control"
+                           min="{{ now()->toDateString() }}"
+                           required>
+                    @error('date_echeance')
+                        <div class="text-danger small mt-1">{{ $message }}</div>
+                    @enderror
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
+                    <button type="submit" class="btn btn-warning" id="btnGenererRecus">
+                        <i class="fas fa-bell me-1"></i> Générer
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+@endpush
+@endif
 
 @push('scripts')
 <script>
@@ -296,6 +344,83 @@ document.addEventListener('DOMContentLoaded', function () {
             eligibles.slice(-count).forEach(cb => cb.checked = true);
         });
     });
+
+    const modalEcheanceEl = document.getElementById('modalDateEcheance');
+    const formRecus = document.getElementById('formRecusRappel');
+    if (modalEcheanceEl && formRecus && window.bootstrap) {
+        const modalEcheance = new bootstrap.Modal(modalEcheanceEl);
+        const moisFields = document.getElementById('recuMoisFields');
+        const eleveFields = document.getElementById('recuEleveFields');
+        const titreModal = document.getElementById('modalDateEcheanceLabel');
+        const hintModal = document.getElementById('recuEcheanceHint');
+        const dateInput = document.getElementById('date_echeance_recu');
+        const moisLot = @json($moisSelectionnes ?? []);
+        const urlLot = @json(route('recus-rappel.lot-depuis-impayes'));
+        const urlUn = @json(route('recus-rappel.depuis-impayes'));
+
+        function remplirMois(mois) {
+            moisFields.innerHTML = '';
+            (mois || []).forEach(function (valeur) {
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'mois[]';
+                input.value = valeur;
+                moisFields.appendChild(input);
+            });
+        }
+
+        function ouvrirModalEcheance() {
+            if (dateInput) {
+                dateInput.value = '';
+            }
+            modalEcheance.show();
+            setTimeout(function () {
+                dateInput?.focus();
+            }, 300);
+        }
+
+        document.getElementById('btn-tous-recus-rappel')?.addEventListener('click', function () {
+            const nb = this.dataset.nbRecus || '';
+            formRecus.action = urlLot;
+            formRecus.target = '_blank';
+            eleveFields.innerHTML = '';
+            remplirMois(moisLot);
+            titreModal.textContent = 'Tous les reçus de rappel';
+            hintModal.textContent = 'Choisissez la date d\'échéance. Elle sera inscrite sur les ' + nb + ' reçu(s).';
+            ouvrirModalEcheance();
+        });
+
+        document.querySelectorAll('.btn-recu-eleve').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const moisEleve = (this.dataset.mois || '').split(',').filter(Boolean);
+                formRecus.action = urlUn;
+                formRecus.target = '_self';
+                eleveFields.innerHTML = '';
+                const eleveInput = document.createElement('input');
+                eleveInput.type = 'hidden';
+                eleveInput.name = 'eleve_id';
+                eleveInput.value = this.dataset.eleveId;
+                eleveFields.appendChild(eleveInput);
+                remplirMois(moisEleve);
+                titreModal.textContent = 'Reçu de rappel';
+                hintModal.textContent = 'Choisissez la date d\'échéance pour ' + (this.dataset.eleveNom || 'cet élève') + '.';
+                ouvrirModalEcheance();
+            });
+        });
+
+        formRecus.addEventListener('submit', function () {
+            if (!dateInput.value) {
+                return;
+            }
+            setTimeout(function () {
+                modalEcheance.hide();
+            }, 200);
+        });
+
+        @if($errors->has('date_echeance'))
+            modalEcheance.show();
+        @endif
+    }
 });
 </script>
 @endpush
@@ -316,6 +441,7 @@ document.addEventListener('DOMContentLoaded', function () {
     border: 1px solid #333 !important;
     vertical-align: middle;
     padding: 0.5rem 0.6rem;
+    line-height: 1.4;
 }
 
 .impayes-table thead th {
@@ -356,9 +482,33 @@ document.addEventListener('DOMContentLoaded', function () {
     white-space: nowrap;
 }
 
-.impayes-table .col-mois-impayes {
-    white-space: normal;
-    min-width: 120px;
+.impayes-table .col-mois-impayes,
+.impayes-table td.col-mois-impayes {
+    white-space: normal !important;
+    min-width: 180px;
+    max-width: 420px;
+    overflow: visible;
+    word-break: normal;
+}
+
+.mois-impayes-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    line-height: 1.35;
+}
+
+.mois-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border: 1px solid #c9a227;
+    border-radius: 4px;
+    background: #fff8e1;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    line-height: 1.3;
 }
 
 .impayes-table .table-total-row th {
@@ -511,8 +661,21 @@ document.addEventListener('DOMContentLoaded', function () {
         color: #000 !important;
     }
 
-    .col-mois-impayes {
-        white-space: normal;
+    .col-mois-impayes,
+    .impayes-table td.col-mois-impayes {
+        white-space: normal !important;
+        max-width: none;
+    }
+
+    .mois-impayes-list {
+        gap: 3px;
+    }
+
+    .mois-badge {
+        background: #fff !important;
+        border: 1px solid #000 !important;
+        font-size: 9px;
+        padding: 1px 5px;
     }
 
     .text-danger {

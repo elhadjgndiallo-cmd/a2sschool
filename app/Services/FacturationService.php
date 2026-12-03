@@ -27,9 +27,14 @@ class FacturationService
         'transport' => 'Transport',
         'inscription' => 'Inscription',
         'reinscription' => 'Réinscription',
+        'uniforme' => 'Uniforme',
+        'livres' => 'Livres',
+        'autre' => 'Autres frais',
     ];
 
     private const TYPES_ENTREE = ['inscription', 'reinscription'];
+
+    private const TYPES_UNITAIRES = ['uniforme', 'livres', 'autre'];
 
     public function __construct(
         private PaiementScolariteService $paiementScolariteService
@@ -61,16 +66,8 @@ class FacturationService
 
         DB::transaction(function () use ($eleve, $anneeScolaire, $tarif, $gratuitInscription, $gratuitReinscription) {
             $this->creerFraisEntreeInscription($eleve, $tarif, $gratuitInscription, $gratuitReinscription);
-
-            foreach (self::TYPES_MENSUELS as $type) {
-                if ($this->montantMensuelTarif($tarif, $type) > 0) {
-                    $this->assurerFrais($eleve, $anneeScolaire, $tarif, $type);
-                }
-            }
-
-            $this->creerFraisUnique($eleve, $anneeScolaire, 'Frais d\'uniforme', (float) $tarif->frais_uniforme);
-            $this->creerFraisUnique($eleve, $anneeScolaire, 'Frais de livres', (float) $tarif->frais_livres);
-            $this->creerFraisUnique($eleve, $anneeScolaire, 'Autres frais', (float) $tarif->frais_autres);
+            $this->assurerFraisMensuelsScolarite($eleve, $anneeScolaire, $tarif);
+            $this->creerFraisUniquesDepuisTarif($eleve, $anneeScolaire, $tarif);
         });
     }
 
@@ -125,7 +122,10 @@ class FacturationService
 
             if (!$tranche && $montantMensuel > 0) {
                 if (!$frais) {
-                    $frais = $this->assurerFrais($eleve, $anneeScolaire, $tarif, $type);
+                    if ($type !== 'scolarite') {
+                        continue;
+                    }
+                    $frais = $this->assurerFrais($eleve, $anneeScolaire, $tarif, 'scolarite');
                     $fraisList->push($frais);
                 }
                 $tranche = $this->creerOuRealignerTrancheMois($frais, $mois, $montantMensuel, $anneeScolaire);
@@ -686,7 +686,6 @@ class FacturationService
             $this->assurerFraisEleve($eleve, $anneeScolaire, $tarif);
         }
 
-        $typeFrais = $this->detecterTypeFraisPourSolde($facture, $eleve, $anneeScolaire);
         $datePaiement = $data['date_paiement'] ?? now()->toDateString();
 
         $observationsComplement = 'Solde de la facture ' . $facture->numero_facture;
@@ -697,33 +696,31 @@ class FacturationService
         return DB::transaction(function () use (
             $facture,
             $data,
-            $reste,
             $eleve,
             $anneeScolaire,
             $tarif,
-            $typeFrais,
             $datePaiement,
             $observationsComplement
         ) {
-            $lignesRepartition = $this->repartirMontantSurMois($eleve, $typeFrais, $reste, $anneeScolaire);
+            $facture->loadMissing('lignes');
+            $snapshotHorsFacture = $this->snapshotTranchesHorsFacture($eleve, $facture);
+            $lignesCalculees = $this->lignesResteDepuisFacture($facture);
 
-            $lignesCalculees = array_map(fn (array $ligne) => [
-                'id' => $ligne['id'],
-                'source' => $ligne['source'],
-                'type_frais' => $ligne['type_frais'],
-                'mois' => $ligne['mois'],
-                'libelle' => 'Reste à payer',
-                'montant_brut' => (float) $ligne['montant'],
-                'montant_du_mois' => (float) ($ligne['montant_du_mois'] ?? $ligne['montant']),
-                'montant_remise' => 0,
-                'montant_net' => (float) $ligne['montant'],
-                'remise_ligne' => 0,
-                'tranche_id' => $ligne['tranche_id'] ?? null,
-                'frais_id' => $ligne['frais_id'] ?? null,
-                'partiel' => (bool) ($ligne['partiel'] ?? false),
-            ], $lignesRepartition);
+            if ($lignesCalculees === []) {
+                throw new \RuntimeException(
+                    'Aucun reste dû n\'a été trouvé sur les mois de cette facture. '
+                    . 'Les autres mois non cochés ne sont pas débités.'
+                );
+            }
 
-            $montantReste = round($reste, 2);
+            $montantReste = round(
+                collect($lignesCalculees)->sum(fn (array $ligne) => (float) $ligne['montant_net']),
+                2
+            );
+
+            if ($montantReste <= 0.01) {
+                throw new \RuntimeException('Cette facture est déjà entièrement payée.');
+            }
 
             $factureComplement = Facture::create([
                 'eleve_id' => $facture->eleve_id,
@@ -764,6 +761,8 @@ class FacturationService
                 $observationsComplement
             );
 
+            $this->restaurerTranchesHorsFacture($snapshotHorsFacture, $factureComplement);
+
             $this->paiementScolariteService->creerEntreeComptableFacture($factureComplement->fresh(['lignes']));
 
             // Facture initiale : seul le statut passe à payée (montant et entrée comptable inchangés)
@@ -774,27 +773,373 @@ class FacturationService
     }
 
     /**
-     * Détermine sur quel type de frais répartir le solde (mois impayés).
+     * Solde uniquement les mois / frais déjà présents sur la facture d'origine.
+     *
+     * @return array<int, array<string, mixed>>
      */
-    private function detecterTypeFraisPourSolde(Facture $facture, Eleve $eleve, AnneeScolaire $anneeScolaire): string
+    private function lignesResteDepuisFacture(Facture $facture): array
     {
-        $reste = $facture->resteAPayer();
-        $disponibles = collect($this->getLignesDisponibles($eleve, $anneeScolaire))
-            ->filter(fn (array $ligne) => (float) ($ligne['montant'] ?? 0) > 0.01);
+        $facture->loadMissing('lignes');
 
-        foreach (['scolarite', 'cantine', 'transport'] as $type) {
-            $somme = $disponibles->where('type_frais', $type)->sum(fn (array $ligne) => (float) $ligne['montant']);
-            if ($somme + 0.01 >= $reste) {
-                return $type;
+        $resteFacture = max(0, round(
+            (float) $facture->sous_total - (float) $facture->montant_remise - (float) $facture->total,
+            2
+        ));
+        if ($resteFacture <= 0.01) {
+            return [];
+        }
+
+        $lignes = [];
+        $alloue = 0.0;
+
+        foreach ($facture->lignes as $ligne) {
+            if ($alloue + 0.01 >= $resteFacture) {
+                break;
+            }
+
+            $resteLigne = round(
+                (float) $ligne->montant_brut - (float) $ligne->montant_net - (float) $ligne->montant_remise,
+                2
+            );
+            if ($resteLigne <= 0.01) {
+                continue;
+            }
+
+            $montantDuMois = $resteLigne;
+            $place = $resteLigne;
+
+            if ($ligne->tranche_paiement_id) {
+                $tranche = TranchePaiement::find($ligne->tranche_paiement_id);
+                if (!$tranche) {
+                    continue;
+                }
+
+                $place = max(0, round((float) $tranche->montant_tranche - (float) $tranche->montant_paye, 2));
+                if ($place <= 0.01) {
+                    continue;
+                }
+
+                $montantDuMois = round((float) $tranche->montant_tranche, 2);
+                $place = min($resteLigne, $place);
+            } elseif ($ligne->frais_scolarite_id) {
+                $frais = FraisScolarite::find($ligne->frais_scolarite_id);
+                if (!$frais) {
+                    continue;
+                }
+
+                $place = min($resteLigne, max(0, round((float) $frais->montant_restant, 2)));
+                $montantDuMois = round((float) $frais->montant, 2);
+            }
+
+            $verse = min($place, round($resteFacture - $alloue, 2));
+            if ($verse <= 0.01) {
+                continue;
+            }
+
+            $lignes[] = $this->formatLigneReste($ligne, $verse, $montantDuMois);
+            $alloue = round($alloue + $verse, 2);
+        }
+
+        return $lignes;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function formatLigneReste(FactureLigne $ligne, float $verse, float $montantDuMois): array
+    {
+        return [
+            'id' => $this->ligneIdFromFactureLigne($ligne),
+            'source' => $ligne->tranche_paiement_id
+                ? 'tranche'
+                : ($ligne->frais_scolarite_id ? 'frais' : 'tarif'),
+            'type_frais' => $ligne->type_frais,
+            'mois' => Carbon::parse($ligne->mois)->format('Y-m-d'),
+            'libelle' => 'Reste à payer',
+            'montant' => $verse,
+            'montant_brut' => $verse,
+            'montant_du_mois' => $montantDuMois,
+            'montant_remise' => 0,
+            'montant_net' => $verse,
+            'remise_ligne' => 0,
+            'tranche_id' => $ligne->tranche_paiement_id,
+            'frais_id' => $ligne->frais_scolarite_id,
+            'partiel' => false,
+        ];
+    }
+
+    /**
+     * @return array<int, array{montant_paye: float, montant_tranche: float, statut: string}>
+     */
+    private function snapshotTranchesHorsFacture(Eleve $eleve, Facture $facture): array
+    {
+        $idsFacture = $facture->lignes
+            ->pluck('tranche_paiement_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        if ($idsFacture === []) {
+            return [];
+        }
+
+        $tranches = TranchePaiement::query()
+            ->whereHas('fraisScolarite', fn ($q) => $q->where('eleve_id', $eleve->id)->where('statut', '!=', 'annule'))
+            ->whereNotIn('id', $idsFacture)
+            ->get();
+
+        $snapshot = [];
+        foreach ($tranches as $tranche) {
+            $snapshot[(int) $tranche->id] = [
+                'montant_paye' => round((float) $tranche->montant_paye, 2),
+                'montant_tranche' => round((float) $tranche->montant_tranche, 2),
+                'statut' => (string) $tranche->statut,
+            ];
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * Remet à l'état initial tout mois non coché sur la facture d'origine
+     * s'il a été touché par l'encaissement du solde.
+     *
+     * @param  array<int, array{montant_paye: float, montant_tranche: float, statut: string}>  $snapshot
+     */
+    private function restaurerTranchesHorsFacture(array $snapshot, Facture $factureComplement): void
+    {
+        if ($snapshot === []) {
+            return;
+        }
+
+        foreach ($snapshot as $trancheId => $etat) {
+            $tranche = TranchePaiement::find($trancheId);
+            if (!$tranche) {
+                continue;
+            }
+
+            $payeActuel = round((float) $tranche->montant_paye, 2);
+            $montantActuel = round((float) $tranche->montant_tranche, 2);
+            $inchange = abs($payeActuel - $etat['montant_paye']) <= 0.01
+                && abs($montantActuel - $etat['montant_tranche']) <= 0.01
+                && $tranche->statut === $etat['statut'];
+
+            if ($inchange) {
+                continue;
+            }
+
+            Paiement::query()
+                ->where('tranche_paiement_id', $trancheId)
+                ->where('reference_paiement', $factureComplement->numero_facture)
+                ->delete();
+
+            $factureComplement->lignes()
+                ->where('tranche_paiement_id', $trancheId)
+                ->delete();
+
+            $tranche->update([
+                'montant_paye' => $etat['montant_paye'],
+                'montant_tranche' => $etat['montant_tranche'],
+                'statut' => $etat['statut'],
+            ]);
+        }
+    }
+
+    /**
+     * Recolle un encaissement de solde posé sur un mois non coché
+     * vers les mois de la facture d'origine, et remet l'autre mois à zéro.
+     */
+    public function reparerSoldesResteHorsFacture(Eleve $eleve): void
+    {
+        $appliquer = function () use ($eleve): void {
+            $complements = Facture::query()
+                ->with(['lignes.paiement', 'lignes.tranchePaiement', 'factureOrigine.lignes'])
+                ->where('eleve_id', $eleve->id)
+                ->whereNotNull('facture_origine_id')
+                ->where('statut', '!=', 'annulee')
+                ->get();
+
+            foreach ($complements as $complement) {
+                $this->reparerUnComplementHorsFacture($complement);
+            }
+        };
+
+        if (DB::transactionLevel() > 0) {
+            $appliquer();
+
+            return;
+        }
+
+        DB::transaction($appliquer);
+    }
+
+    private function reparerUnComplementHorsFacture(Facture $complement): void
+    {
+        $origine = $complement->factureOrigine;
+        if (!$origine) {
+            return;
+        }
+
+        $origine->loadMissing('lignes');
+        $idsOrigine = $origine->lignes
+            ->pluck('tranche_paiement_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        if ($idsOrigine === []) {
+            return;
+        }
+
+        foreach ($idsOrigine as $trancheOrigineId) {
+            $trancheOrigine = TranchePaiement::find($trancheOrigineId);
+            if ($trancheOrigine) {
+                $this->normaliserMontantPayeTranche($trancheOrigine);
             }
         }
 
-        $premierType = $disponibles->pluck('type_frais')->first();
-        if ($premierType && in_array($premierType, self::TYPES_MENSUELS, true)) {
-            return $premierType;
+        foreach ($complement->lignes as $ligne) {
+            $trancheId = (int) $ligne->tranche_paiement_id;
+            if ($trancheId <= 0 || in_array($trancheId, $idsOrigine, true)) {
+                continue;
+            }
+
+            $montant = round((float) $ligne->montant_net, 2);
+            if ($montant <= 0.01) {
+                continue;
+            }
+
+            $cible = $this->trancheOriginePourReste($origine, $montant);
+            if (!$cible) {
+                $this->remettreTrancheSansCePaiement($ligne);
+                continue;
+            }
+
+            $this->deplacerPaiementComplementVersTranche($ligne, $cible, $complement);
+        }
+    }
+
+    private function trancheOriginePourReste(Facture $origine, float $montant): ?TranchePaiement
+    {
+        $avecResteLigne = null;
+        $avecPlace = null;
+
+        foreach ($origine->lignes as $ligne) {
+            if (!$ligne->tranche_paiement_id) {
+                continue;
+            }
+
+            $resteLigne = round(
+                (float) $ligne->montant_brut - (float) $ligne->montant_net - (float) $ligne->montant_remise,
+                2
+            );
+
+            $tranche = TranchePaiement::find($ligne->tranche_paiement_id);
+            if (!$tranche) {
+                continue;
+            }
+
+            $this->normaliserMontantPayeTranche($tranche);
+            $tranche->refresh();
+
+            $place = max(0, round((float) $tranche->montant_tranche - (float) $tranche->montant_paye, 2));
+            if ($place <= 0.01) {
+                continue;
+            }
+
+            if ($resteLigne > 0.01 && !$avecResteLigne) {
+                $avecResteLigne = $tranche;
+            }
+            if (!$avecPlace) {
+                $avecPlace = $tranche;
+            }
         }
 
-        return 'scolarite';
+        return $avecResteLigne ?? $avecPlace;
+    }
+
+    private function deplacerPaiementComplementVersTranche(
+        FactureLigne $ligne,
+        TranchePaiement $cible,
+        Facture $complement
+    ): void {
+        $source = $ligne->tranchePaiement ?: TranchePaiement::find($ligne->tranche_paiement_id);
+        $montant = round((float) $ligne->montant_net, 2);
+        if (!$source || $montant <= 0.01 || (int) $source->id === (int) $cible->id) {
+            return;
+        }
+
+        $paiement = $ligne->paiement
+            ?? Paiement::query()
+                ->where('tranche_paiement_id', $source->id)
+                ->where('reference_paiement', $complement->numero_facture)
+                ->first();
+
+        if ($paiement) {
+            $paiement->update(['tranche_paiement_id' => $cible->id]);
+        }
+
+        $ligne->update([
+            'tranche_paiement_id' => $cible->id,
+            'frais_scolarite_id' => $cible->frais_scolarite_id,
+            'mois' => Carbon::parse($cible->date_echeance)->startOfMonth()->format('Y-m-d'),
+        ]);
+
+        $this->recalculerMontantPayeDepuisPaiements($source);
+        $this->recalculerMontantPayeDepuisPaiements($cible);
+    }
+
+    private function remettreTrancheSansCePaiement(FactureLigne $ligne): void
+    {
+        $source = $ligne->tranchePaiement ?: TranchePaiement::find($ligne->tranche_paiement_id);
+        if (!$source) {
+            return;
+        }
+
+        $montant = round((float) $ligne->montant_net, 2);
+        $nouveau = max(0, round((float) $source->montant_paye - $montant, 2));
+        $source->update([
+            'montant_paye' => $nouveau,
+            'statut' => $nouveau + 0.01 >= (float) $source->montant_tranche ? 'paye' : 'en_attente',
+            'date_paiement' => $nouveau > 0.01 ? $source->date_paiement : null,
+        ]);
+    }
+
+    /**
+     * Annule un "soldé" artificiel (reste d'une facture compté comme remise)
+     * pour ne garder que le cash réellement encaissé + les vraies remises.
+     */
+    private function normaliserMontantPayeTranche(TranchePaiement $tranche): void
+    {
+        $cash = round((float) Paiement::query()
+            ->where('tranche_paiement_id', $tranche->id)
+            ->sum('montant_paye'), 2);
+        $remise = round((float) FactureLigne::query()
+            ->where('tranche_paiement_id', $tranche->id)
+            ->whereHas('facture', fn ($q) => $q->where('statut', 'payee'))
+            ->sum('montant_remise'), 2);
+
+        $attendu = min(
+            round((float) $tranche->montant_tranche, 2),
+            round($cash + $remise, 2)
+        );
+        $actuel = round((float) $tranche->montant_paye, 2);
+
+        if (abs($actuel - $attendu) <= 0.01) {
+            return;
+        }
+
+        $tranche->update([
+            'montant_paye' => $attendu,
+            'statut' => $attendu + 0.01 >= (float) $tranche->montant_tranche ? 'paye' : 'en_attente',
+            'date_paiement' => $attendu > 0.01 ? $tranche->date_paiement : null,
+        ]);
+    }
+
+    private function recalculerMontantPayeDepuisPaiements(TranchePaiement $tranche): void
+    {
+        $tranche->refresh();
+        $this->normaliserMontantPayeTranche($tranche);
     }
 
     public function supprimerFacture(Facture $facture): void
@@ -805,12 +1150,17 @@ class FacturationService
         // }
 
         DB::transaction(function () use ($facture) {
-            // Si la facture est annulée, on supprime juste l'enregistrement
-            // Si elle est active, on annule d'abord les effets
+            $facture->load(['lignes.paiement', 'lignes.tranchePaiement', 'factureOrigine.lignes']);
+            $contexteComplement = $this->contexteAnnulationComplement($facture);
+
             if ($facture->statut !== 'annulee') {
                 $this->annulerEffetsFacture($facture);
             }
             $facture->delete();
+
+            if ($contexteComplement) {
+                $this->restaurerOrigineApresComplement($contexteComplement);
+            }
         });
     }
 
@@ -824,9 +1174,82 @@ class FacturationService
         }
 
         DB::transaction(function () use ($facture) {
+            $facture->load(['lignes.paiement', 'lignes.tranchePaiement', 'factureOrigine.lignes']);
+            $contexteComplement = $this->contexteAnnulationComplement($facture);
+
             $this->annulerEffetsFacture($facture);
             $facture->update(['statut' => 'annulee']);
+
+            if ($contexteComplement) {
+                $this->restaurerOrigineApresComplement($contexteComplement);
+            }
         });
+    }
+
+    /**
+     * @return array{origine: Facture, tranche_ids: array<int, int>}|null
+     */
+    private function contexteAnnulationComplement(Facture $facture): ?array
+    {
+        if (!$facture->estFactureComplement()) {
+            return null;
+        }
+
+        $origine = $facture->factureOrigine ?: Facture::find($facture->facture_origine_id);
+        if (!$origine) {
+            return null;
+        }
+
+        $origine->loadMissing('lignes');
+        $facture->loadMissing('lignes');
+
+        $trancheIds = $origine->lignes
+            ->pluck('tranche_paiement_id')
+            ->merge($facture->lignes->pluck('tranche_paiement_id'))
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        return [
+            'origine' => $origine,
+            'tranche_ids' => $trancheIds,
+        ];
+    }
+
+    /**
+     * Après annulation d'un reste : le mois redevient payable et le bouton Reste
+     * réapparaît sur la facture d'origine.
+     *
+     * @param  array{origine: Facture, tranche_ids: array<int, int>}  $contexte
+     */
+    private function restaurerOrigineApresComplement(array $contexte): void
+    {
+        $origine = $contexte['origine'];
+
+        foreach ($contexte['tranche_ids'] as $trancheId) {
+            $tranche = TranchePaiement::find($trancheId);
+            if ($tranche) {
+                $this->normaliserMontantPayeTranche($tranche);
+            }
+        }
+
+        $autreComplementActif = Facture::query()
+            ->where('facture_origine_id', $origine->id)
+            ->where('statut', '!=', 'annulee')
+            ->exists();
+
+        if ($autreComplementActif) {
+            return;
+        }
+
+        $totalDu = round((float) $origine->sous_total - (float) $origine->montant_remise, 2);
+        $reste = max(0, round($totalDu - (float) $origine->total, 2));
+
+        $origine->update([
+            'statut' => $reste > 0.01 ? 'en_cours' : 'payee',
+        ]);
     }
 
     private function annulerEffetsFacture(Facture $facture): void
@@ -857,7 +1280,8 @@ class FacturationService
             $this->assurerFraisEleve($eleve, $anneeScolaire, $tarif);
         }
         $reference = $data['reference_paiement'] ?? null;
-        $observations = $data['observations'] ?? null;
+        $observations = trim((string) ($data['observations'] ?? ''));
+        $observations = $observations !== '' ? $observations : null;
 
         if ($mode === 'montant') {
             $montantVerse = round((float) ($data['montant_verse'] ?? 0), 2);
@@ -882,8 +1306,6 @@ class FacturationService
                 ]), $lignesSelection),
             ];
 
-            $suffixe = 'Encaissement ' . number_format($montantVerse, 0, ',', ' ') . ' GNF — répartition automatique';
-            $observations = $observations ? $observations . ' | ' . $suffixe : $suffixe;
         } else {
             $lignesDisponibles = collect(
                 $factureEdition
@@ -929,31 +1351,6 @@ class FacturationService
                 (float) ($data['remise_valeur'] ?? 0),
                 $montantVerse
             );
-
-            if (count($lignesSelection) > 1) {
-                // Grouper les lignes par type de frais
-                $parType = collect($lignesSelection)->groupBy('type_frais');
-                
-                $parties = [];
-                foreach ($parType as $typeFrais => $lignesType) {
-                    if (in_array($typeFrais, ['inscription', 'reinscription', 'uniforme', 'livres', 'autre', 'autres'])) {
-                        // Pour les frais uniques, juste mentionner le type
-                        $parties[] = ucfirst($typeFrais);
-                    } else {
-                        // Pour scolarité/cantine/transport, lister les mois courts
-                        $moisCourts = $lignesType->map(function($l) {
-                            $mois = Carbon::parse($l['mois']);
-                            return $this->libelleMoisCourt($mois);
-                        })->implode(', ');
-                        
-                        $typeLabel = $typeFrais === 'scolarite' ? 'Scolarités' : ucfirst($typeFrais);
-                        $parties[] = $typeLabel . ' : ' . $moisCourts;
-                    }
-                }
-                
-                $suffixe = 'Paiement multi-lignes — ' . implode(' + ', $parties);
-                $observations = $observations ? $observations . ' | ' . $suffixe : $suffixe;
-            }
         }
 
         return [
@@ -978,14 +1375,17 @@ class FacturationService
         $lignesTriees = $this->ordonnerLignesPourPaiement($totaux['lignes']);
 
         foreach ($lignesTriees as $ligneCalculee) {
-            if (!empty($ligneCalculee['non_paye'])) {
-                continue;
-            }
-
             $montantAPayerLigne = round((float) ($ligneCalculee['montant_net'] ?? 0), 2);
             $remiseLigne = round((float) ($ligneCalculee['remise_ligne'] ?? $ligneCalculee['montant_remise'] ?? 0), 2);
 
-            if ($montantAPayerLigne <= 0 && $remiseLigne <= 0) {
+            if (!empty($ligneCalculee['non_paye']) || ($montantAPayerLigne <= 0 && $remiseLigne <= 0)) {
+                $this->persisterLigneFactureSansPaiement(
+                    $facture,
+                    $eleve,
+                    $anneeScolaire,
+                    $tarif,
+                    $ligneCalculee
+                );
                 continue;
             }
 
@@ -1102,6 +1502,74 @@ class FacturationService
         }
     }
 
+    /**
+     * Conserve sur la facture un mois (ou frais) coché mais non encore encaissé,
+     * pour que le paiement du reste ne soit pas reporté sur un autre mois.
+     */
+    private function persisterLigneFactureSansPaiement(
+        Facture $facture,
+        Eleve $eleve,
+        AnneeScolaire $anneeScolaire,
+        ?TarifClasse $tarif,
+        array $ligneCalculee
+    ): void {
+        $montantBrut = round((float) (
+            $ligneCalculee['montant_brut']
+            ?? $ligneCalculee['montant_du_mois']
+            ?? $ligneCalculee['montant']
+            ?? 0
+        ), 2);
+
+        if ($montantBrut <= 0.01) {
+            return;
+        }
+
+        $libelle = $this->nettoyerLibelleAffichage($ligneCalculee['libelle'] ?? '') ?: ($ligneCalculee['libelle'] ?? '');
+        $mois = $ligneCalculee['mois'] ?? now()->format('Y-m-d');
+
+        if ($this->estLigneFraisUnitaire($ligneCalculee)) {
+            try {
+                $frais = $this->resoudreFraisUnitaire($eleve, $tarif, $ligneCalculee);
+            } catch (\Throwable $e) {
+                return;
+            }
+
+            FactureLigne::create([
+                'facture_id' => $facture->id,
+                'type_frais' => $ligneCalculee['type_frais'],
+                'mois' => $mois,
+                'libelle' => $libelle,
+                'montant_brut' => $montantBrut,
+                'montant_remise' => 0,
+                'montant_net' => 0,
+                'tranche_paiement_id' => null,
+                'frais_scolarite_id' => $frais->id,
+                'paiement_id' => null,
+            ]);
+
+            return;
+        }
+
+        try {
+            $tranche = $this->resoudreTranche($eleve, $anneeScolaire, $tarif, $ligneCalculee);
+        } catch (\Throwable $e) {
+            return;
+        }
+
+        FactureLigne::create([
+            'facture_id' => $facture->id,
+            'type_frais' => $ligneCalculee['type_frais'],
+            'mois' => $mois,
+            'libelle' => $libelle,
+            'montant_brut' => $montantBrut,
+            'montant_remise' => 0,
+            'montant_net' => 0,
+            'tranche_paiement_id' => $tranche->id,
+            'frais_scolarite_id' => $tranche->frais_scolarite_id,
+            'paiement_id' => null,
+        ]);
+    }
+
     private function ligneIdFromFactureLigne(FactureLigne $ligne): string
     {
         if (!$ligne->tranche_paiement_id && $ligne->frais_scolarite_id) {
@@ -1122,34 +1590,43 @@ class FacturationService
     }
 
     /**
-     * Montant dû sur un mois couvert par la facture = reste actuel + crédit déjà appliqué par cette facture.
+     * Montant dû sur un mois déjà présent sur la facture.
+     * On additionne le reste encore dû et le crédit (cash + remise) de CETTE facture,
+     * sans reprendre le montant brut du mois (sinon le reste est compté deux fois).
      */
     private function montantLigneFacturePourEdition(FactureLigne $ligne, ?array $ligneDisponible = null): float
     {
-        $creditFacture = round((float) $ligne->montant_brut, 2);
+        $creditFacture = round((float) $ligne->montant_net + (float) $ligne->montant_remise, 2);
 
         if ($ligneDisponible !== null) {
-            return round((float) $ligneDisponible['montant'] + $creditFacture, 2);
+            $montant = round((float) $ligneDisponible['montant'] + $creditFacture, 2);
+            $plafond = round((float) ($ligneDisponible['montant_du_mois'] ?? 0), 2);
+
+            return $plafond > 0 ? min($montant, $plafond) : $montant;
         }
 
         $ligne->loadMissing('tranchePaiement');
         $tranche = $ligne->tranchePaiement;
 
         if ($tranche) {
-            $reste = max(0, round((float) $tranche->montant_tranche - (float) $tranche->montant_paye, 2));
+            $reste = $this->resteEffectifTranche($tranche);
+            $montant = round($reste + $creditFacture, 2);
+            $plafond = round((float) $tranche->montant_tranche, 2);
 
-            return round($reste + $creditFacture, 2);
+            return $plafond > 0 ? min($montant, $plafond) : $montant;
         }
 
         $ligne->loadMissing('fraisScolarite');
         $frais = $ligne->fraisScolarite;
         if ($frais) {
             $reste = max(0, round((float) $frais->montant_restant, 2));
+            $montant = round($reste + $creditFacture, 2);
+            $plafond = round((float) $frais->montant, 2);
 
-            return round($reste + $creditFacture, 2);
+            return $plafond > 0 ? min($montant, $plafond) : $montant;
         }
 
-        return $creditFacture;
+        return $creditFacture > 0 ? $creditFacture : round((float) $ligne->montant_brut, 2);
     }
 
     private function resoudreTranche(
@@ -1185,18 +1662,31 @@ class FacturationService
     private function assurerFraisEleve(Eleve $eleve, AnneeScolaire $anneeScolaire, TarifClasse $tarif): void
     {
         $this->creerFraisEntreeInscription($eleve, $tarif, false, false);
+        $this->assurerFraisMensuelsScolarite($eleve, $anneeScolaire, $tarif);
+        $this->creerFraisUniquesDepuisTarif($eleve, $anneeScolaire, $tarif);
+    }
 
-        $moisFacturation = $this->moisAnneeScolaireFacturation($anneeScolaire);
-
-        foreach (self::TYPES_MENSUELS as $type) {
-            $montantMensuel = $this->montantMensuelTarif($tarif, $type);
-            if ($montantMensuel <= 0) {
-                continue;
-            }
-
-            $frais = $this->assurerFrais($eleve, $anneeScolaire, $tarif, $type);
-            $this->creerToutesTranchesMensuellesManquantes($frais, $moisFacturation, $montantMensuel, $anneeScolaire);
+    /**
+     * À l'inscription / réinscription, seuls les mois de scolarité sont créés automatiquement.
+     * Cantine et transport restent optionnels (tarif > 0) et ne sont pas générés ici.
+     */
+    private function assurerFraisMensuelsScolarite(
+        Eleve $eleve,
+        AnneeScolaire $anneeScolaire,
+        TarifClasse $tarif
+    ): void {
+        $montantMensuel = $this->montantMensuelTarif($tarif, 'scolarite');
+        if ($montantMensuel <= 0.01) {
+            return;
         }
+
+        $frais = $this->assurerFrais($eleve, $anneeScolaire, $tarif, 'scolarite');
+        $this->creerToutesTranchesMensuellesManquantes(
+            $frais,
+            $this->moisAnneeScolaireFacturation($anneeScolaire),
+            $montantMensuel,
+            $anneeScolaire
+        );
     }
 
     /**
@@ -1344,7 +1834,20 @@ class FacturationService
         }
 
         return ($ligne['source'] ?? '') === 'tarif'
-            && in_array($ligne['type_frais'] ?? '', self::TYPES_ENTREE, true);
+            && in_array($ligne['type_frais'] ?? '', array_merge(self::TYPES_ENTREE, self::TYPES_UNITAIRES), true);
+    }
+
+    private function rangTypeLigne(string $typeFrais): int
+    {
+        if (in_array($typeFrais, self::TYPES_ENTREE, true)) {
+            return 0;
+        }
+
+        if (in_array($typeFrais, self::TYPES_UNITAIRES, true)) {
+            return 1;
+        }
+
+        return 2;
     }
 
     private function resoudreFraisUnitaire(Eleve $eleve, ?TarifClasse $tarif, array $ligne): FraisScolarite
@@ -1355,12 +1858,22 @@ class FacturationService
 
         if (($ligne['source'] ?? '') === 'tarif' && $tarif) {
             $this->creerFraisEntreeInscription($eleve, $tarif, false, false);
+            $anneeScolaire = $eleve->anneeScolaire ?? \App\Models\AnneeScolaire::anneeActive();
+            if ($anneeScolaire) {
+                $this->creerFraisUniquesDepuisTarif($eleve, $anneeScolaire, $tarif);
+            }
         }
 
-        return FraisScolarite::where('eleve_id', $eleve->id)
-            ->where('type_frais', $ligne['type_frais'])
-            ->whereIn('statut', ['en_attente', 'en_retard'])
-            ->firstOrFail();
+        $query = FraisScolarite::where('eleve_id', $eleve->id)
+            ->whereIn('statut', ['en_attente', 'en_retard']);
+
+        if (!empty($ligne['libelle'])) {
+            $query->where('libelle', $ligne['libelle']);
+        } else {
+            $query->where('type_frais', $ligne['type_frais']);
+        }
+
+        return $query->firstOrFail();
     }
 
     /**
@@ -1373,7 +1886,7 @@ class FacturationService
     {
         return collect($lignes)
             ->sortBy([
-                fn (array $ligne) => in_array($ligne['type_frais'] ?? '', self::TYPES_ENTREE, true) ? 0 : 1,
+                fn (array $ligne) => $this->rangTypeLigne($ligne['type_frais'] ?? ''),
                 ['mois', 'asc'],
                 ['type_frais', 'asc'],
             ])
@@ -1396,6 +1909,10 @@ class FacturationService
         TarifClasse $tarif,
         string $typeFrais
     ): FraisScolarite {
+        if (!in_array($typeFrais, self::TYPES_MENSUELS, true)) {
+            $typeFrais = 'scolarite';
+        }
+
         $frais = FraisScolarite::where('eleve_id', $eleve->id)
             ->where('type_frais', $typeFrais)
             ->where('statut', '!=', 'annule')
@@ -1749,6 +2266,16 @@ class FacturationService
         ]);
     }
 
+    private function creerFraisUniquesDepuisTarif(
+        Eleve $eleve,
+        AnneeScolaire $anneeScolaire,
+        TarifClasse $tarif
+    ): void {
+        $this->creerFraisUnique($eleve, $anneeScolaire, 'Frais d\'uniforme', (float) $tarif->frais_uniforme);
+        $this->creerFraisUnique($eleve, $anneeScolaire, 'Frais de livres', (float) $tarif->frais_livres);
+        $this->creerFraisUnique($eleve, $anneeScolaire, 'Autres frais', (float) $tarif->frais_autres);
+    }
+
     private function creerFraisUnique(
         Eleve $eleve,
         AnneeScolaire $anneeScolaire,
@@ -1761,10 +2288,17 @@ class FacturationService
 
         $libelle = $libelleBase . ' - ' . ($eleve->classe?->nom ?? 'Classe') . ' - ' . $anneeScolaire->nom;
 
-        if (FraisScolarite::where('eleve_id', $eleve->id)
-            ->where('libelle', $libelle)
+        $dejaCree = FraisScolarite::where('eleve_id', $eleve->id)
             ->where('statut', '!=', 'annule')
-            ->exists()) {
+            ->where('paiement_par_tranches', false)
+            ->whereNotIn('type_frais', self::TYPES_MENSUELS)
+            ->where(function ($query) use ($libelle, $libelleBase) {
+                $query->where('libelle', $libelle)
+                    ->orWhere('libelle', 'like', $libelleBase . '%');
+            })
+            ->exists();
+
+        if ($dejaCree) {
             return;
         }
 
@@ -1827,24 +2361,30 @@ class FacturationService
 
     /**
      * Élèves ayant au moins un mois impayé parmi la sélection.
+     * Lecture seule : cash réel + remises facture, tous types mensuels (scolarité, cantine, transport).
      *
      * @param  array<string>  $moisYm  Format Y-m (ex. 2025-10)
+     * @param  string|null  $typeFrais  Conservé pour compatibilité, ignoré : tous les types sont vérifiés.
      */
     public function rechercherElevesImpayes(
         AnneeScolaire $anneeScolaire,
         array $moisYm,
         ?int $classeId = null,
-        string $typeFrais = 'scolarite'
+        ?string $typeFrais = null
     ): Collection {
         if ($moisYm === []) {
             return collect();
         }
 
-        $moisSet = collect($moisYm)
-            ->map(fn (string $m) => Carbon::parse($m . '-01')->format('Y-m'))
-            ->unique()
-            ->values()
-            ->all();
+        $moisCibles = collect($moisYm)
+            ->map(fn (string $m) => Carbon::parse($m . '-01')->startOfMonth())
+            ->unique(fn (Carbon $mois) => $mois->format('Y-m'))
+            ->sortBy(fn (Carbon $mois) => $mois->format('Y-m'))
+            ->values();
+
+        if ($moisCibles->isEmpty()) {
+            return collect();
+        }
 
         $query = Eleve::with(['utilisateur', 'classe'])
             ->where('annee_scolaire_id', $anneeScolaire->id)
@@ -1855,35 +2395,124 @@ class FacturationService
             $query->where('classe_id', $classeId);
         }
 
+        $eleves = $query->get();
+        if ($eleves->isEmpty()) {
+            return collect();
+        }
+
+        $fraisParEleve = FraisScolarite::query()
+            ->whereIn('eleve_id', $eleves->pluck('id'))
+            ->whereIn('type_frais', self::TYPES_MENSUELS)
+            ->where('statut', '!=', 'annule')
+            ->with(['tranchesPaiement.paiements'])
+            ->get()
+            ->groupBy('eleve_id');
+
+        $trancheIds = $fraisParEleve
+            ->flatten()
+            ->pluck('tranchesPaiement')
+            ->flatten()
+            ->pluck('id')
+            ->filter()
+            ->all();
+
+        $remisesParTranche = $this->mapRemisesParTranche($trancheIds);
+
+        $tarifs = TarifClasse::query()
+            ->whereIn('classe_id', $eleves->pluck('classe_id')->unique()->filter())
+            ->where('actif', true)
+            ->get();
+        $tarifsAnnee = $tarifs
+            ->where('annee_scolaire', $anneeScolaire->nom)
+            ->keyBy('classe_id');
+        $tarifsFallback = $tarifs
+            ->groupBy('classe_id')
+            ->map(fn (Collection $groupe) => $groupe->sortByDesc('id')->first());
+
         $resultats = collect();
 
-        foreach ($query->get() as $eleve) {
-            $lignes = collect($this->getLignesDisponibles($eleve, $anneeScolaire))
-                ->where('type_frais', $typeFrais)
-                ->filter(function (array $ligne) use ($moisSet) {
-                    return in_array(Carbon::parse($ligne['mois'])->format('Y-m'), $moisSet, true);
-                });
+        foreach ($eleves as $eleve) {
+            $tarif = $tarifsAnnee->get($eleve->classe_id) ?? $tarifsFallback->get($eleve->classe_id);
+            $fraisParType = ($fraisParEleve->get($eleve->id) ?? collect())->keyBy('type_frais');
 
-            if ($lignes->isEmpty()) {
+            $aUnTarifMensuel = $tarif && collect(self::TYPES_MENSUELS)->contains(
+                fn (string $type) => $this->montantMensuelTarif($tarif, $type) > 0.01
+            );
+            if (!$aUnTarifMensuel && $fraisParType->isEmpty()) {
                 continue;
             }
 
-            $moisImpayes = $lignes->map(function (array $ligne) {
-                $mois = Carbon::parse($ligne['mois']);
+            $moisImpayes = collect();
 
-                return [
+            foreach ($moisCibles as $mois) {
+                $resteMois = 0.0;
+                $typesImpayes = [];
+                $partiel = false;
+
+                foreach (self::TYPES_MENSUELS as $type) {
+                    $montantTarif = $tarif ? $this->montantMensuelTarif($tarif, $type) : 0.0;
+                    $tranches = $fraisParType->get($type)?->tranchesPaiement ?? collect();
+                    $tranche = $this->trouverTranchePourMoisRapport($tranches, $mois, $anneeScolaire);
+
+                    if ($tranche) {
+                        if ($tranche->statut === 'paye') {
+                            continue;
+                        }
+
+                        $cashPaiements = round((float) $tranche->paiements->sum('montant_paye'), 2);
+                        $cash = $cashPaiements > 0.01
+                            ? $cashPaiements
+                            : round((float) $tranche->montant_paye, 2);
+                        $remise = round((float) ($remisesParTranche[(int) $tranche->id] ?? 0), 2);
+                        $reste = max(0, round((float) $tranche->montant_tranche - $cash - $remise, 2));
+                        if ($reste <= 0.01) {
+                            continue;
+                        }
+
+                        $resteMois += $reste;
+                        $typesImpayes[] = $type;
+                        if ($cash + $remise > 0.01) {
+                            $partiel = true;
+                        }
+
+                        continue;
+                    }
+
+                    // Scolarité obligatoire : mois sans tranche = impayé si tarif.
+                    // Transport / cantine : uniquement si l'élève a déjà ce frais (pas d'imputation tarif).
+                    if ($type === 'scolarite' && $montantTarif > 0.01) {
+                        $resteMois += round($montantTarif, 2);
+                        $typesImpayes[] = $type;
+                    }
+                }
+
+                if ($resteMois <= 0.01) {
+                    continue;
+                }
+
+                $libelleMois = self::formatLibelleMois($mois);
+                $libellesTypes = collect($typesImpayes)
+                    ->map(fn (string $type) => self::LABELS_TYPE[$type] ?? $type)
+                    ->implode(', ');
+
+                $moisImpayes->push([
                     'mois' => $mois->format('Y-m'),
-                    'libelle_mois' => $ligne['libelle_mois'] ?? self::formatLibelleMois($mois),
-                    'libelle' => $ligne['libelle'],
-                    'montant' => (float) $ligne['montant'],
-                    'partiel' => (bool) ($ligne['partiel'] ?? false),
-                ];
-            })->sortBy('mois')->values();
+                    'libelle_mois' => $libelleMois,
+                    'libelle' => $libellesTypes !== '' ? $libelleMois . ' (' . $libellesTypes . ')' : $libelleMois,
+                    'montant' => round($resteMois, 2),
+                    'partiel' => $partiel,
+                    'types' => $typesImpayes,
+                ]);
+            }
+
+            if ($moisImpayes->isEmpty()) {
+                continue;
+            }
 
             $resultats->push([
                 'eleve' => $eleve,
                 'classe' => $eleve->classe,
-                'mois_impayes' => $moisImpayes,
+                'mois_impayes' => $moisImpayes->values(),
                 'nombre_mois' => $moisImpayes->count(),
                 'total_du' => round($moisImpayes->sum('montant'), 2),
             ]);
@@ -1894,6 +2523,33 @@ class FacturationService
 
             return mb_strtolower(trim(($u->nom ?? '') . ' ' . ($u->prenom ?? '')));
         })->values();
+    }
+
+    /**
+     * @param  Collection<int, TranchePaiement>  $tranches
+     */
+    private function trouverTranchePourMoisRapport(
+        Collection $tranches,
+        Carbon $mois,
+        AnneeScolaire $anneeScolaire
+    ): ?TranchePaiement {
+        $cible = $mois->copy()->startOfMonth()->format('Y-m');
+
+        $parEcheance = $tranches->first(
+            fn (TranchePaiement $t) => Carbon::parse($t->date_echeance)->format('Y-m') === $cible
+        );
+        if ($parEcheance) {
+            return $parEcheance;
+        }
+
+        $numero = $this->numeroTranchePourMoisAnneeScolaire($anneeScolaire, $mois);
+        if ($numero === null) {
+            return null;
+        }
+
+        return $tranches->first(
+            fn (TranchePaiement $t) => (int) $t->numero_tranche === $numero
+        );
     }
 
     public static function formatLibelleMois(Carbon $mois): string
@@ -1925,7 +2581,76 @@ class FacturationService
     }
 
     /**
-     * Reste dû sur une tranche en tenant compte des remises déjà accordées sur factures payées.
+     * Remises (lignes + reliquat d'en-tête) par tranche, factures payées ou en cours.
+     *
+     * @param  array<int, int|string>  $trancheIds
+     * @return array<int, float>
+     */
+    private function mapRemisesParTranche(array $trancheIds): array
+    {
+        $trancheIds = array_values(array_unique(array_filter($trancheIds)));
+        if ($trancheIds === []) {
+            return [];
+        }
+
+        $lignes = FactureLigne::query()
+            ->whereIn('tranche_paiement_id', $trancheIds)
+            ->whereHas('facture', fn ($q) => $q->whereIn('statut', ['payee', 'en_cours']))
+            ->with(['facture.lignes'])
+            ->get();
+
+        $map = [];
+        foreach ($lignes as $ligne) {
+            $tid = (int) $ligne->tranche_paiement_id;
+            $map[$tid] = round(($map[$tid] ?? 0) + max(0, (float) $ligne->montant_remise), 2);
+        }
+
+        foreach ($lignes->groupBy('facture_id') as $groupe) {
+            $facture = $groupe->first()?->facture;
+            if (!$facture) {
+                continue;
+            }
+
+            $allouee = round((float) $facture->lignes->sum(
+                fn (FactureLigne $l) => max(0, (float) $l->montant_remise)
+            ), 2);
+            $disponible = max(0, round((float) $facture->montant_remise - $allouee, 2));
+            if ($disponible <= 0.01) {
+                continue;
+            }
+
+            foreach ($groupe as $ligne) {
+                if ($disponible <= 0.01) {
+                    break;
+                }
+                $tid = (int) $ligne->tranche_paiement_id;
+                if ($tid <= 0) {
+                    continue;
+                }
+                $dejaCouvert = round((float) $ligne->montant_net + (float) $ligne->montant_remise, 2);
+                $manqueLigne = max(0, round((float) $ligne->montant_brut - $dejaCouvert, 2));
+                if ($manqueLigne <= 0.01) {
+                    continue;
+                }
+                $part = min($disponible, $manqueLigne);
+                $map[$tid] = round(($map[$tid] ?? 0) + $part, 2);
+                $disponible = round($disponible - $part, 2);
+            }
+
+            if ($disponible > 0.01) {
+                $premiere = $groupe->first(fn (FactureLigne $l) => (int) $l->tranche_paiement_id > 0);
+                if ($premiere) {
+                    $tid = (int) $premiere->tranche_paiement_id;
+                    $map[$tid] = round(($map[$tid] ?? 0) + $disponible, 2);
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Reste dû sur une tranche en tenant compte des remises (factures payées et en cours).
      */
     public function resteEffectifTranche(TranchePaiement $tranche): float
     {
@@ -1934,15 +2659,8 @@ class FacturationService
 
         $remiseFacture = (float) FactureLigne::query()
             ->where('tranche_paiement_id', $tranche->id)
-            ->whereHas('facture', fn ($q) => $q->where('statut', 'payee'))
-            ->get(['montant_brut', 'montant_net', 'montant_remise', 'facture_id'])
-            ->sum(function (FactureLigne $ligne) {
-                $viaChamp = max(0, round((float) $ligne->montant_remise, 2));
-                $viaDiff = max(0, round((float) $ligne->montant_brut - (float) $ligne->montant_net, 2));
-
-                // Ne pas cumuler les deux (évite le double comptage)
-                return max($viaChamp, $viaDiff);
-            });
+            ->whereHas('facture', fn ($q) => $q->whereIn('statut', ['payee', 'en_cours']))
+            ->sum('montant_remise');
 
         $remiseFacture += $this->remiseGlobaleFactureSurTranche($tranche);
 
@@ -1956,7 +2674,7 @@ class FacturationService
     {
         $lignes = FactureLigne::query()
             ->where('tranche_paiement_id', $tranche->id)
-            ->whereHas('facture', fn ($q) => $q->where('statut', 'payee')->where('montant_remise', '>', 0))
+            ->whereHas('facture', fn ($q) => $q->whereIn('statut', ['payee', 'en_cours'])->where('montant_remise', '>', 0))
             ->with('facture.lignes')
             ->get();
 
@@ -1969,8 +2687,7 @@ class FacturationService
             }
 
             $alloueeSurFacture = $facture->lignes->sum(
-                fn (FactureLigne $l) => max(0, round((float) $l->montant_brut - (float) $l->montant_net, 2))
-                    + max(0, (float) $l->montant_remise)
+                fn (FactureLigne $l) => max(0, round((float) $l->montant_remise, 2))
             );
             $disponible = max(0, round((float) $facture->montant_remise - $alloueeSurFacture, 2));
 
