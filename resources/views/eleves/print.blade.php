@@ -218,8 +218,40 @@
         }
 
         .students-table td.col-num,
-        .students-table td.col-mat {
+        .students-table td.col-mat,
+        .students-table td.col-photo,
+        .students-table th.col-photo {
             text-align: center;
+        }
+
+        .students-table th.col-photo,
+        .students-table td.col-photo {
+            width: 52px;
+            padding: 3px 2px;
+            white-space: nowrap;
+        }
+
+        .students-table th.col-photo {
+            font-size: 11px;
+        }
+
+        .photo-thumb {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            object-fit: cover;
+            display: inline-block;
+            vertical-align: middle;
+            border: 1px solid #ccc;
+        }
+
+        .photo-initials {
+            line-height: 22px;
+            text-align: center;
+            color: #fff;
+            font-size: 8px;
+            font-weight: 700;
+            letter-spacing: 0.2px;
         }
 
         .students-table td.col-nom {
@@ -278,7 +310,9 @@
 
             .class-banner,
             .students-table th,
-            .summary span {
+            .summary span,
+            .photo-thumb,
+            .photo-initials {
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
             }
@@ -407,19 +441,48 @@
             <table class="students-table">
                 <thead>
                     <tr>
-                        <th style="width: 10%;">N°</th>
-                        <th style="width: 22%;">Matricule</th>
-                        <th style="width: 38%;">Prénoms</th>
-                        <th style="width: 30%;">Nom</th>
+                        <th class="col-photo">Photo</th>
+                        <th style="width: 8%;">N°</th>
+                        <th style="width: 20%;">Matricule</th>
+                        <th style="width: 36%;">Prénoms</th>
+                        <th style="width: 28%;">Nom</th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach($elevesClasse as $index => $eleve)
+                        @php
+                            $prenom = $eleve->utilisateur->prenom ?? '';
+                            $nom = $eleve->utilisateur->nom ?? '';
+                            $nomComplet = trim($prenom . ' ' . $nom);
+                            $photoPath = $eleve->utilisateur->photo_profil ?? null;
+                            $photoUrl = \App\Helpers\ImageHelper::imageExists($photoPath)
+                                ? \App\Helpers\ImageHelper::getImageUrl($photoPath)
+                                : null;
+                            $mots = preg_split('/\s+/u', $nomComplet !== '' ? $nomComplet : 'E') ?: ['E'];
+                            $initiales = '';
+                            foreach ($mots as $mot) {
+                                if ($mot !== '') {
+                                    $initiales .= mb_strtoupper(mb_substr($mot, 0, 1));
+                                }
+                                if (mb_strlen($initiales) >= 2) {
+                                    break;
+                                }
+                            }
+                            $couleursPhoto = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#1abc9c', '#34495e', '#e67e22'];
+                            $couleurPhoto = $couleursPhoto[abs(crc32($nomComplet !== '' ? $nomComplet : 'E')) % count($couleursPhoto)];
+                        @endphp
                         <tr>
+                            <td class="col-photo">
+                                @if($photoUrl)
+                                    <img src="{{ $photoUrl }}" alt="{{ $nomComplet }}" class="photo-thumb">
+                                @else
+                                    <span class="photo-thumb photo-initials" style="background-color: {{ $couleurPhoto }};">{{ $initiales }}</span>
+                                @endif
+                            </td>
                             <td class="col-num">{{ $index + 1 }}</td>
                             <td class="col-mat">{{ $eleve->numero_etudiant ?? '—' }}</td>
-                            <td>{{ $eleve->utilisateur->prenom ?? '—' }}</td>
-                            <td class="col-nom">{{ $eleve->utilisateur->nom ?? '—' }}</td>
+                            <td>{{ $prenom !== '' ? $prenom : '—' }}</td>
+                            <td class="col-nom">{{ $nom !== '' ? $nom : '—' }}</td>
                         </tr>
                     @endforeach
                 </tbody>
