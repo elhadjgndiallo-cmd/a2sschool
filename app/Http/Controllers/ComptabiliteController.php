@@ -1021,16 +1021,17 @@ class ComptabiliteController extends Controller
         );
         $isResumeMensuel = false;
 
-        // Solde de la période uniquement (pas de cumul historique)
+        // Solde de la période uniquement (pas de cumul historique).
+        // On calcule du plus ancien au plus récent, puis on affiche du plus récent au plus ancien.
         $soldeInitial = 0;
         $soldeActuel = 0;
 
-        $journal = $journal->map(function ($transaction) use (&$soldeActuel) {
+        $journal = $this->sortJournalTransactions($journal, false)->map(function ($transaction) use (&$soldeActuel) {
             $soldeActuel += $transaction['entree'] - $transaction['sortie'];
             $transaction['solde'] = $soldeActuel;
 
             return $transaction;
-        });
+        })->reverse()->values();
 
         $totalEntrees = (float) $journal->sum('entree');
         $totalSorties = (float) $journal->sum('sortie');
@@ -1190,7 +1191,7 @@ class ComptabiliteController extends Controller
             ]);
         }
 
-        return $journal->sortByDesc('created_at')->values();
+        return $this->sortJournalTransactions($journal, true);
     }
 
     /**
@@ -1220,7 +1221,45 @@ class ComptabiliteController extends Controller
             ]);
         }
 
-        return $journal->sortByDesc('created_at')->values();
+        return $this->sortJournalTransactions($journal, true);
+    }
+
+    /**
+     * Trie le journal par date de transaction, puis par heure d'enregistrement.
+     */
+    private function sortJournalTransactions(\Illuminate\Support\Collection $journal, bool $newestFirst = true): \Illuminate\Support\Collection
+    {
+        return $journal->sort(function (array $a, array $b) use ($newestFirst) {
+            $dateCmp = $this->timestampJournal($a['date'] ?? null)
+                <=> $this->timestampJournal($b['date'] ?? null);
+            if ($dateCmp !== 0) {
+                return $newestFirst ? -$dateCmp : $dateCmp;
+            }
+
+            $createdCmp = $this->timestampJournal($a['created_at'] ?? null)
+                <=> $this->timestampJournal($b['created_at'] ?? null);
+
+            return $newestFirst ? -$createdCmp : $createdCmp;
+        })->values();
+    }
+
+    private function timestampJournal(mixed $value): int
+    {
+        if ($value instanceof Carbon) {
+            return $value->getTimestamp();
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return $value->getTimestamp();
+        }
+
+        if (is_numeric($value)) {
+            return (int) $value;
+        }
+
+        $ts = strtotime((string) $value);
+
+        return $ts !== false ? $ts : 0;
     }
 
     /**
