@@ -2429,6 +2429,13 @@ class FacturationService
             ->groupBy('classe_id')
             ->map(fn (Collection $groupe) => $groupe->sortByDesc('id')->first());
 
+        $facturesEnCoursParEleve = Facture::query()
+            ->whereIn('eleve_id', $eleves->pluck('id'))
+            ->where('statut', 'en_cours')
+            ->with('lignes')
+            ->get()
+            ->groupBy('eleve_id');
+
         $resultats = collect();
 
         foreach ($eleves as $eleve) {
@@ -2447,6 +2454,7 @@ class FacturationService
             foreach ($moisCibles as $mois) {
                 $resteMois = 0.0;
                 $typesImpayes = [];
+                $trancheIdsMois = [];
                 $partiel = false;
 
                 foreach (self::TYPES_MENSUELS as $type) {
@@ -2471,6 +2479,7 @@ class FacturationService
 
                         $resteMois += $reste;
                         $typesImpayes[] = $type;
+                        $trancheIdsMois[] = (int) $tranche->id;
                         if ($cash + $remise > 0.01) {
                             $partiel = true;
                         }
@@ -2502,8 +2511,14 @@ class FacturationService
                     'montant' => round($resteMois, 2),
                     'partiel' => $partiel,
                     'types' => $typesImpayes,
+                    'tranche_ids' => $trancheIdsMois,
                 ]);
             }
+
+            $moisImpayes = $this->regrouperRestesFacture(
+                $moisImpayes,
+                $facturesEnCoursParEleve->get($eleve->id) ?? collect()
+            );
 
             if ($moisImpayes->isEmpty()) {
                 continue;
@@ -2523,6 +2538,118 @@ class FacturationService
 
             return mb_strtolower(trim(($u->nom ?? '') . ' ' . ($u->prenom ?? '')));
         })->values();
+    }
+
+    /**
+     * Mois déjà cochés sur une facture en cours → une entrée « Reste de la facture ».
+     *
+     * @param  Collection<int, array<string, mixed>>  $moisImpayes
+     * @param  Collection<int, Facture>  $facturesEnCours
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function regrouperRestesFacture(Collection $moisImpayes, Collection $facturesEnCours): Collection
+    {
+        if ($moisImpayes->isEmpty() || $facturesEnCours->isEmpty()) {
+            return $moisImpayes->values();
+        }
+
+        $indexFactures = [];
+        foreach ($facturesEnCours as $facture) {
+            $moisFacture = [];
+            $tranchesFacture = [];
+            foreach ($facture->lignes as $ligne) {
+                if (!in_array((string) $ligne->type_frais, self::TYPES_MENSUELS, true)) {
+                    continue;
+                }
+                if ($ligne->mois) {
+                    $moisFacture[] = Carbon::parse($ligne->mois)->format('Y-m');
+                }
+                if ($ligne->tranche_paiement_id) {
+                    $tranchesFacture[] = (int) $ligne->tranche_paiement_id;
+                }
+            }
+            $indexFactures[(int) $facture->id] = [
+                'mois' => array_values(array_unique($moisFacture)),
+                'tranches' => array_values(array_unique($tranchesFacture)),
+            ];
+        }
+
+        $groupes = [];
+        foreach ($moisImpayes as $item) {
+            $factureId = $this->factureEnCoursPourMoisImpaye($item, $indexFactures);
+            if ($factureId !== null) {
+                $groupes[$factureId][] = $item;
+            }
+        }
+
+        if ($groupes === []) {
+            return $moisImpayes->values();
+        }
+
+        $facturesEmises = [];
+        $resultat = collect();
+
+        foreach ($moisImpayes as $item) {
+            $factureId = $this->factureEnCoursPourMoisImpaye($item, $indexFactures);
+            if ($factureId === null) {
+                $resultat->push($item);
+                continue;
+            }
+
+            if (isset($facturesEmises[$factureId])) {
+                continue;
+            }
+            $facturesEmises[$factureId] = true;
+
+            $itemsGroupe = $groupes[$factureId];
+            $moisSources = collect($itemsGroupe)
+                ->pluck('mois')
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+            $types = collect($itemsGroupe)
+                ->pluck('types')
+                ->flatten()
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+
+            $resultat->push([
+                'mois' => $moisSources[0] ?? ($item['mois'] ?? null),
+                'libelle_mois' => 'Reste de la facture',
+                'libelle' => 'Reste de la facture',
+                'montant' => round(collect($itemsGroupe)->sum('montant'), 2),
+                'partiel' => collect($itemsGroupe)->contains(fn (array $ligne) => !empty($ligne['partiel'])),
+                'types' => $types,
+                'est_reste_facture' => true,
+                'mois_sources' => $moisSources,
+            ]);
+        }
+
+        return $resultat->values();
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @param  array<int, array{mois: array<int, string>, tranches: array<int, int>}>  $indexFactures
+     */
+    private function factureEnCoursPourMoisImpaye(array $item, array $indexFactures): ?int
+    {
+        $mois = $item['mois'] ?? null;
+        $trancheIds = array_map('intval', $item['tranche_ids'] ?? []);
+
+        foreach ($indexFactures as $factureId => $index) {
+            if ($mois && in_array($mois, $index['mois'], true)) {
+                return (int) $factureId;
+            }
+            if ($trancheIds !== [] && array_intersect($trancheIds, $index['tranches']) !== []) {
+                return (int) $factureId;
+            }
+        }
+
+        return null;
     }
 
     /**

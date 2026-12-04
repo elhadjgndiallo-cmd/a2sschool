@@ -200,9 +200,14 @@
                                             @php
                                                 $eleve = $ligne['eleve'];
                                                 $utilisateur = $eleve->utilisateur;
-                                                $moisImpayesEleve = collect($ligne['mois_impayes'])->map(function ($moisImpaye) {
-                                                    return \Carbon\Carbon::parse($moisImpaye['mois'])->format('Y-m');
-                                                })->values()->all();
+                                                $moisImpayesEleve = collect($ligne['mois_impayes'])->flatMap(function ($moisImpaye) {
+                                                    if (!empty($moisImpaye['mois_sources']) && is_array($moisImpaye['mois_sources'])) {
+                                                        return $moisImpaye['mois_sources'];
+                                                    }
+                                                    $mois = $moisImpaye['mois'] ?? null;
+
+                                                    return $mois ? [\Carbon\Carbon::parse($mois)->format('Y-m')] : [];
+                                                })->unique()->values()->all();
                                             @endphp
                                             <tr>
                                                 <td class="text-center">{{ $index + 1 }}</td>
