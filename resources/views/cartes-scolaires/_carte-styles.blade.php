@@ -36,33 +36,24 @@
         overflow: hidden;
     }
 
-    .carte-id-filigrane-cs {
-        position: absolute;
-        left: 38%;
-        top: 54%;
-        transform: translate(-50%, -50%);
-        font-size: 22mm;
-        font-weight: 800;
-        letter-spacing: -0.8mm;
-        color: #c4a45a;
-        opacity: 0.13;
-        line-height: 1;
-        text-transform: uppercase;
-        font-family: Georgia, "Times New Roman", serif;
-    }
-
-    .carte-id-filigrane-cs::before {
-        content: "";
+    .carte-id-filigrane-text {
         position: absolute;
         left: 50%;
-        top: 50%;
-        width: 28mm;
-        height: 28mm;
-        transform: translate(-50%, -50%);
-        border: 0.45mm solid rgba(196, 164, 90, 0.22);
-        border-radius: 50%;
-        box-shadow: inset 0 0 0 0.7mm rgba(196, 164, 90, 0.08);
+        top: 56%;
+        transform: translate(-50%, -50%) rotate(-32deg);
+        font-weight: 800;
+        color: #c4a45a;
+        opacity: 0.16;
+        line-height: 1;
+        white-space: nowrap;
+        text-transform: uppercase;
+        font-family: Georgia, "Times New Roman", serif;
+        letter-spacing: 1.2mm;
     }
+
+    .carte-id-filigrane-text.is-len-2 { font-size: 18mm; }
+    .carte-id-filigrane-text.is-len-3 { font-size: 16mm; }
+    .carte-id-filigrane-text.is-len-4 { font-size: 13mm; letter-spacing: 0.8mm; }
 
     .carte-id-filigrane-emblem {
         position: absolute;

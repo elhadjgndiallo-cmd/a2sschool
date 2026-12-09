@@ -59,6 +59,51 @@ class SchoolHelper
     }
 
     /**
+     * Initiales du filigrane de carte, dérivées du nom de l'école (pas du préfixe matricule).
+     */
+    public static function filigraneCarte(?string $nom): string
+    {
+        $nom = trim((string) $nom);
+        if ($nom === '') {
+            return 'CS';
+        }
+
+        $normalized = mb_strtoupper($nom, 'UTF-8');
+        $normalized = strtr($normalized, [
+            'À' => 'A', 'Á' => 'A', 'Â' => 'A', 'Ä' => 'A', 'Ã' => 'A',
+            'È' => 'E', 'É' => 'E', 'Ê' => 'E', 'Ë' => 'E',
+            'Ì' => 'I', 'Í' => 'I', 'Î' => 'I', 'Ï' => 'I',
+            'Ò' => 'O', 'Ó' => 'O', 'Ô' => 'O', 'Ö' => 'O',
+            'Ù' => 'U', 'Ú' => 'U', 'Û' => 'U', 'Ü' => 'U',
+            'Ç' => 'C', 'Ñ' => 'N', 'Œ' => 'OE', 'Æ' => 'AE',
+            '’' => "'", '`' => "'",
+        ]);
+
+        $skip = ['DE', 'DU', 'DES', 'LA', 'LE', 'LES', 'ET', 'L', 'D', 'AU', 'AUX', 'EN'];
+        $parts = preg_split("/[\s\-']+/u", $normalized) ?: [];
+        $letters = '';
+
+        foreach ($parts as $word) {
+            $word = preg_replace('/[^A-Z0-9]/', '', (string) $word) ?? '';
+            if ($word === '' || in_array($word, $skip, true)) {
+                continue;
+            }
+            $letters .= mb_substr($word, 0, 1);
+            if (mb_strlen($letters) >= 4) {
+                break;
+            }
+        }
+
+        if (mb_strlen($letters) >= 2) {
+            return $letters;
+        }
+
+        $compact = preg_replace('/[^A-Z0-9]/', '', $normalized) ?? '';
+
+        return mb_substr($compact, 0, 3) ?: 'CS';
+    }
+
+    /**
      * Vider le cache des informations de l'école
      */
     public static function clearCache()

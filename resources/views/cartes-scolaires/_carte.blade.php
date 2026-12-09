@@ -33,26 +33,7 @@
 
     $schoolNom = $school?->nom ?? 'ÉCOLE';
     $schoolTel = trim((string) ($school?->telephone ?? ''));
-    $filigrane = strtoupper(trim((string) ($school?->prefixe_matricule ?? '')));
-    if ($filigrane === '') {
-        if (preg_match('/^([A-Za-z]{2,4})\b/u', $schoolNom, $m)) {
-            $filigrane = strtoupper($m[1]);
-        } else {
-            $skip = ['DE', 'DU', 'LA', 'LE', 'LES', 'ET', 'DES', 'L'];
-            $letters = '';
-            foreach (preg_split('/\s+/', strtoupper($schoolNom)) as $word) {
-                $word = trim($word, " \t\n\r\0\x0B.'-");
-                if ($word === '' || in_array($word, $skip, true)) {
-                    continue;
-                }
-                $letters .= mb_substr($word, 0, 1);
-                if (mb_strlen($letters) >= 3) {
-                    break;
-                }
-            }
-            $filigrane = $letters !== '' ? $letters : 'CS';
-        }
-    }
+    $filigrane = \App\Helpers\SchoolHelper::filigraneCarte($schoolNom);
 
     $lieuNaissance = strtoupper(trim($user->lieu_naissance ?? 'CONAKRY'));
     $dateNaissance = $user && $user->date_naissance ? $user->date_naissance->format('d-m-Y') : 'Non définie';
@@ -63,7 +44,7 @@
 @endphp
 <div class="carte-id">
     <div class="carte-id-filigrane" aria-hidden="true">
-        <span class="carte-id-filigrane-cs">{{ $filigrane }}</span>
+        <span class="carte-id-filigrane-text is-len-{{ mb_strlen($filigrane) }}">{{ $filigrane }}</span>
         @if($emblemUrl)
             <img class="carte-id-filigrane-emblem" src="{{ $emblemUrl }}" alt="">
         @endif
