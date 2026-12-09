@@ -178,6 +178,10 @@ Route::middleware('guest')->group(function () {
 
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout')->middleware('auth');
 
+Route::get('/c/{numero}', [CarteScolaireController::class, 'verifier'])
+    ->where('numero', 'CS[0-9]+')
+    ->name('cartes-scolaires.verifier');
+
 // Routes pour le profil et le changement de mot de passe
 Route::middleware('auth')->group(function () {
     Route::get('/profil', [\App\Http\Controllers\ProfilController::class, 'edit'])->name('profil.edit');

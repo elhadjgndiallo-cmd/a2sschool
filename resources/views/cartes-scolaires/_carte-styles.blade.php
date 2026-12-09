@@ -85,9 +85,9 @@
 
     .carte-id-header {
         display: flex;
-        align-items: center;
+        align-items: flex-end;
         gap: 1.6mm;
-        padding: 1.6mm 3mm 1.2mm;
+        padding: 2.4mm 3mm 0.4mm;
         border-bottom: 0.28mm solid var(--card-gold);
         flex-shrink: 0;
     }
@@ -224,7 +224,7 @@
     }
 
     .carte-id-qr-wrap {
-        width: 16mm;
+        width: 18mm;
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
@@ -233,10 +233,12 @@
     }
 
     .carte-id-qr {
-        width: 14mm;
-        height: 14mm;
+        width: 16.5mm;
+        height: 16.5mm;
         background: #fff;
-        overflow: hidden;
+        padding: 0.8mm;
+        box-sizing: border-box;
+        overflow: visible;
     }
 
     .carte-id-qr img,

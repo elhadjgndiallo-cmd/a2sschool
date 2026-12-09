@@ -32,6 +32,7 @@
     }
 
     $schoolNom = $school?->nom ?? 'ÉCOLE';
+    $schoolTel = trim((string) ($school?->telephone ?? ''));
     $filigrane = strtoupper(trim((string) ($school?->prefixe_matricule ?? '')));
     if ($filigrane === '') {
         if (preg_match('/^([A-Za-z]{2,4})\b/u', $schoolNom, $m)) {
@@ -116,11 +117,14 @@
                 <span><strong>Contact :</strong> {{ $contact }}</span>
                 <span><strong>MAT. :</strong> {{ $matricule }}</span>
             </div>
+            @if($schoolTel !== '')
+                <div><strong>Tél. école :</strong> {{ $schoolTel }}</div>
+            @endif
         </div>
 
         <div class="carte-id-qr-wrap">
             <div class="carte-id-qr">
-                {!! $carte->qr_code !!}
+                {!! \SimpleSoftwareIO\QrCode\Facades\QrCode::format('svg')->size(180)->margin(1)->errorCorrection('H')->generate($carte->urlVerification()) !!}
             </div>
             <div class="carte-id-qr-caption">Scanner pour vérification</div>
         </div>

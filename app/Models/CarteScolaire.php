@@ -117,6 +117,14 @@ class CarteScolaire extends Model
     }
 
     /**
+     * URL publique encodée dans le QR (scan téléphone).
+     */
+    public function urlVerification(): string
+    {
+        return route('cartes-scolaires.verifier', $this->numero_carte);
+    }
+
+    /**
      * Générer un numéro de carte unique
      */
     public static function genererNumeroCarte()

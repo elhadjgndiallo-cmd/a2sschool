@@ -8,10 +8,22 @@ use App\Models\Eleve;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
-// use SimpleSoftwareIO\QrCode\Facades\QrCode;
+use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class CarteScolaireController extends Controller
 {
+    /**
+     * Vérification publique d'une carte scolaire (scan QR).
+     */
+    public function verifier(string $numero)
+    {
+        $carte = CarteScolaire::with(['eleve.utilisateur', 'eleve.classe'])
+            ->where('numero_carte', $numero)
+            ->first();
+
+        return view('cartes-scolaires.verifier', compact('carte'));
+    }
+
     /**
      * Display a listing of the resource.
      */
@@ -82,12 +94,7 @@ class CarteScolaireController extends Controller
                 
                 // Générer le numéro de carte
                 $numeroCarte = CarteScolaire::genererNumeroCarte();
-                $qrCode = $this->genererQrCodeCarte(
-                    $numeroCarte,
-                    $eleve,
-                    $request->date_emission,
-                    $request->date_expiration
-                );
+                $qrCode = $this->genererQrCodeCarte($numeroCarte);
 
                 // Créer la carte scolaire
                 $carte = CarteScolaire::create([
@@ -205,7 +212,7 @@ class CarteScolaireController extends Controller
     }
 
     /**
-     * Imprimer plusieurs cartes scolaires (10 par page A4)
+     * Imprimer plusieurs cartes scolaires (8 par page A4)
      */
     public function imprimerPlusieurs(Request $request)
     {
@@ -230,8 +237,8 @@ class CarteScolaireController extends Controller
             ->orderBy('created_at', 'desc')
             ->get();
 
-        // Diviser en pages de 10 cartes
-        $cartesParPage = $cartes->chunk(10);
+        // Diviser en pages de 8 cartes
+        $cartesParPage = $cartes->chunk(8);
         
         // Ajouter des en-têtes pour empêcher le cache
         return response()
@@ -374,29 +381,19 @@ class CarteScolaireController extends Controller
             'statut' => 'active',
             'type_carte' => 'remplacement',
             'photo_path' => $eleve->utilisateur->photo_profil ?? null,
-            'qr_code' => $this->genererQrCodeCarte($numeroCarte, $eleve, $dateEmission, $dateExpiration),
+            'qr_code' => $this->genererQrCodeCarte($numeroCarte),
             'observations' => $observations,
             'emise_par' => auth()->id(),
         ]);
     }
 
-    private function genererQrCodeCarte(string $numeroCarte, Eleve $eleve, string $dateEmission, string $dateExpiration): string
+    private function genererQrCodeCarte(string $numeroCarte): string
     {
-        $qrCodeData = json_encode([
-            'numero_carte' => $numeroCarte,
-            'eleve_nom' => $eleve->utilisateur->nom ?? '',
-            'eleve_prenom' => $eleve->utilisateur->prenom ?? '',
-            'matricule' => $eleve->numero_etudiant,
-            'classe' => $eleve->classe->nom ?? 'Non assigné',
-            'date_emission' => $dateEmission,
-            'date_expiration' => $dateExpiration,
-        ]);
-
-        $qrCodeUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=' . urlencode($qrCodeData);
-        $qrCode = '<img src="' . $qrCodeUrl . '" alt="QR Code" style="width: 100%; height: 100%;" onerror="this.style.display=\'none\'; this.nextElementSibling.style.display=\'block\';">';
-        $qrCode .= '<div style="width: 100%; height: 100%; border: 1px solid #d4af37; display: none; align-items: center; justify-content: center; background: #f8f9fa; text-align: center; padding: 2px; font-size: 8px; border-radius: 2px;">QR<br/>Code<br/><small>' . substr($numeroCarte, -4) . '</small></div>';
-
-        return $qrCode;
+        return (string) QrCode::format('svg')
+            ->size(180)
+            ->margin(1)
+            ->errorCorrection('H')
+            ->generate(route('cartes-scolaires.verifier', $numeroCarte));
     }
 
     /**

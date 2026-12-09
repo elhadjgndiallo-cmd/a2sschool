@@ -25,7 +25,7 @@
             page-break-after: always;
             display: grid;
             grid-template-columns: repeat(2, 1fr);
-            grid-template-rows: repeat(5, 1fr);
+            grid-template-rows: repeat(4, 1fr);
             gap: 2.5mm;
             padding: 3mm;
             justify-items: center;
@@ -90,7 +90,7 @@
 </head>
 <body>
     <div class="no-print">
-        <h3 style="margin: 0 0 10px 0;">Impression de {{ $cartes->count() }} carte(s) — 10 par page A4</h3>
+        <h3 style="margin: 0 0 10px 0;">Impression de {{ $cartes->count() }} carte(s) — 8 par page A4</h3>
         <button type="button" onclick="window.print()">Imprimer</button>
         <button type="button" onclick="window.close()">Fermer</button>
     </div>
@@ -103,7 +103,7 @@
                 </div>
             @endforeach
 
-            @for($i = $pageCartes->count(); $i < 10; $i++)
+            @for($i = $pageCartes->count(); $i < 8; $i++)
                 <div class="carte-slot" style="visibility: hidden;"></div>
             @endfor
         </div>
