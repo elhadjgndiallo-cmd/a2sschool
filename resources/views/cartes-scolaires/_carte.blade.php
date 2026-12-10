@@ -43,6 +43,7 @@
     $contact = $user->telephone ?? '**********';
 @endphp
 <div class="carte-id">
+    <div class="carte-id-perforation" aria-hidden="true"></div>
     <div class="carte-id-filigrane" aria-hidden="true">
         <span class="carte-id-filigrane-text is-len-{{ mb_strlen($filigrane) }}">{{ $filigrane }}</span>
         @if($emblemUrl)
@@ -94,7 +95,7 @@
                 <span><strong>Sexe :</strong> {{ $sexe }}</span>
                 <span><strong>Classe :</strong> {{ $classeNom }}</span>
             </div>
-            <div class="carte-id-row">
+            <div class="carte-id-row carte-id-row-inline">
                 <span><strong>Contact :</strong> {{ $contact }}</span>
                 <span><strong>MAT. :</strong> {{ $matricule }}</span>
             </div>

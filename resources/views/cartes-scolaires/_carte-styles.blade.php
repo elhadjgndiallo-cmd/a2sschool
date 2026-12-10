@@ -28,6 +28,20 @@
         print-color-adjust: exact;
     }
 
+    .carte-id-perforation {
+        position: absolute;
+        z-index: 2;
+        top: 3.8mm;
+        left: 50%;
+        width: 10mm;
+        height: 2.5mm;
+        transform: translateX(-50%);
+        border: 0.28mm solid var(--card-gold);
+        border-radius: 1.25mm;
+        background: transparent;
+        pointer-events: none;
+    }
+
     .carte-id-filigrane {
         position: absolute;
         inset: 0;
@@ -78,7 +92,7 @@
         display: flex;
         align-items: flex-end;
         gap: 1.6mm;
-        padding: 2.4mm 3mm 0.4mm;
+        padding: 6.2mm 3mm 0.4mm;
         border-bottom: 0.28mm solid var(--card-gold);
         flex-shrink: 0;
     }
@@ -212,6 +226,16 @@
 
     .carte-id-row span {
         min-width: 0;
+    }
+
+    .carte-id-row-inline {
+        flex-wrap: nowrap;
+    }
+
+    .carte-id-row-inline span {
+        white-space: nowrap;
+        flex-shrink: 0;
+        min-width: auto;
     }
 
     .carte-id-qr-wrap {
