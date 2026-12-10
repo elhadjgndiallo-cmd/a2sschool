@@ -97,11 +97,13 @@ class ImageService
         switch ($extension) {
             case 'jpg':
             case 'jpeg':
-                return imagecreatefromjpeg($path);
+                return @imagecreatefromjpeg($path);
             case 'png':
-                return imagecreatefrompng($path);
+                return @imagecreatefrompng($path);
             case 'gif':
-                return imagecreatefromgif($path);
+                return @imagecreatefromgif($path);
+            case 'webp':
+                return function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($path) : false;
             default:
                 return false;
         }
@@ -147,6 +149,140 @@ class ImageService
         }
     }
     
+    /**
+     * Enregistre une photo d'élève en portrait, compressée pour rester sous 2 Mo.
+     */
+    public function savePortraitPhoto(UploadedFile $image, string $path = 'profile_images'): string
+    {
+        $this->ensureDirectoryExists($path);
+
+        $filename = uniqid('img_') . '.jpg';
+        $fullPath = $path . '/' . $filename;
+
+        if (!extension_loaded('gd')) {
+            Storage::disk('public')->putFileAs($path, $image, $filename);
+            event(new ImageUploaded($fullPath));
+
+            return $fullPath;
+        }
+
+        $sourceImage = $this->createImageFromFile($image);
+        if (!$sourceImage) {
+            Storage::disk('public')->putFileAs($path, $image, $filename);
+            event(new ImageUploaded($fullPath));
+
+            return $fullPath;
+        }
+
+        $sourceImage = $this->applyExifOrientation($sourceImage, $image);
+        $sourceImage = $this->cropCenterToPortrait($sourceImage);
+        $sourceImage = $this->scaleDown($sourceImage, 1200);
+
+        $storagePath = Storage::disk('public')->path($fullPath);
+        $quality = 85;
+        do {
+            imagejpeg($sourceImage, $storagePath, $quality);
+            $size = file_exists($storagePath) ? filesize($storagePath) : 0;
+            $quality -= 8;
+        } while ($size > 2 * 1024 * 1024 && $quality >= 45);
+
+        imagedestroy($sourceImage);
+        event(new ImageUploaded($fullPath));
+
+        return $fullPath;
+    }
+
+    /**
+     * Redresse la photo selon l'orientation EXIF (photos de téléphone).
+     *
+     * @param \GdImage|resource $image
+     * @return \GdImage|resource
+     */
+    private function applyExifOrientation($image, UploadedFile $file)
+    {
+        $extension = strtolower($file->getClientOriginalExtension());
+        if (!in_array($extension, ['jpg', 'jpeg'], true) || !function_exists('exif_read_data')) {
+            return $image;
+        }
+
+        $exif = @exif_read_data($file->getPathname());
+        $orientation = (int) ($exif['Orientation'] ?? 1);
+        $angle = match ($orientation) {
+            3 => 180,
+            6 => -90,
+            8 => 90,
+            default => null,
+        };
+
+        if ($angle === null) {
+            return $image;
+        }
+
+        $rotated = imagerotate($image, $angle, 0);
+        if ($rotated === false) {
+            return $image;
+        }
+
+        imagedestroy($image);
+
+        return $rotated;
+    }
+
+    /**
+     * Recadre au centre en portrait 3:4 lorsque la photo est carrée ou en paysage.
+     *
+     * @param \GdImage|resource $image
+     * @return \GdImage|resource
+     */
+    private function cropCenterToPortrait($image)
+    {
+        $width = imagesx($image);
+        $height = imagesy($image);
+        if ($width <= 0 || $height <= 0) {
+            return $image;
+        }
+
+        $targetRatio = 3 / 4;
+        if (($width / $height) <= $targetRatio) {
+            return $image;
+        }
+
+        $cropWidth = max(1, min($width, (int) round($height * $targetRatio)));
+        $x = (int) floor(($width - $cropWidth) / 2);
+        $cropped = imagecreatetruecolor($cropWidth, $height);
+        $white = imagecolorallocate($cropped, 255, 255, 255);
+        imagefilledrectangle($cropped, 0, 0, $cropWidth, $height, $white);
+        imagecopy($cropped, $image, 0, 0, $x, 0, $cropWidth, $height);
+        imagedestroy($image);
+
+        return $cropped;
+    }
+
+    /**
+     * Réduit la hauteur maximale sans déformer la photo.
+     *
+     * @param \GdImage|resource $image
+     * @return \GdImage|resource
+     */
+    private function scaleDown($image, int $maxHeight)
+    {
+        $width = imagesx($image);
+        $height = imagesy($image);
+        if ($height <= $maxHeight || $height <= 0) {
+            return $image;
+        }
+
+        $newHeight = $maxHeight;
+        $newWidth = max(1, (int) round($width * ($maxHeight / $height)));
+        $resized = imagecreatetruecolor($newWidth, $newHeight);
+        $white = imagecolorallocate($resized, 255, 255, 255);
+        imagefilledrectangle($resized, 0, 0, $newWidth, $newHeight, $white);
+        imagecopyresampled($resized, $image, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
+        imagedestroy($image);
+
+        return $resized;
+    }
+
     /**
      * Supprime une image du stockage
      *

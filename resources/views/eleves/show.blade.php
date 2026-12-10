@@ -666,12 +666,13 @@
                         <span id="photo_profil_name" class="d-block small text-muted mt-1">Aucun fichier sélectionné</span>
                     </label>
                     <input type="file" class="d-none" id="photo_profil" name="photo_profil" accept="image/*" required>
-                    <div class="form-text text-center">Formats acceptés : JPG, PNG, GIF, WEBP. Taille maximale : 2 Mo.</div>
+                    <div class="form-text text-center">Formats acceptés : JPG, PNG, GIF, WEBP. Une photo de plus de 2 Mo est compressée automatiquement, puis enregistrée en portrait.</div>
                     @error('photo_profil')
                         <div class="invalid-feedback d-block text-center">{{ $message }}</div>
                     @enderror
                     <div id="preview" class="text-center mt-3" style="display: none;">
-                        <img id="preview-image" src="" alt="Prévisualisation" class="img-thumbnail rounded-circle" style="width: 120px; height: 120px; object-fit: cover;">
+                        <img id="preview-image" src="" alt="Prévisualisation" class="img-thumbnail" style="width: 96px; height: 128px; object-fit: cover;">
+                        <span id="photo_profil_status" class="d-block small text-muted mt-2"></span>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -694,25 +695,112 @@ document.addEventListener('DOMContentLoaded', function () {
     const nameEl = document.getElementById('photo_profil_name');
     const preview = document.getElementById('preview');
     const previewImage = document.getElementById('preview-image');
+    const statusEl = document.getElementById('photo_profil_status');
     const form = document.getElementById('uploadPhotoForm');
+    const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
+    let preparing = false;
 
-    input?.addEventListener('change', function () {
-        const file = this.files[0];
+    function formatSize(bytes) {
+        if (bytes >= 1024 * 1024) {
+            return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',') + ' Mo';
+        }
+        return Math.max(1, Math.round(bytes / 1024)) + ' Ko';
+    }
+
+    function canvasToJpeg(canvas, quality) {
+        return new Promise(function (resolve) {
+            canvas.toBlob(function (blob) { resolve(blob); }, 'image/jpeg', quality);
+        });
+    }
+
+    async function toPortraitFile(file) {
+        const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        const width = bitmap.width;
+        const height = bitmap.height;
+        const targetRatio = 3 / 4;
+        let cropX = 0;
+        let cropY = 0;
+        let cropW = width;
+        let cropH = height;
+
+        if (width / height > targetRatio) {
+            cropW = Math.round(height * targetRatio);
+            cropX = Math.round((width - cropW) / 2);
+        }
+
+        const maxHeight = 1200;
+        const scale = cropH > maxHeight ? maxHeight / cropH : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(cropW * scale));
+        canvas.height = Math.max(1, Math.round(cropH * scale));
+        canvas.getContext('2d').drawImage(bitmap, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
+        if (bitmap.close) bitmap.close();
+
+        let quality = 0.85;
+        let blob = await canvasToJpeg(canvas, quality);
+        while (blob && blob.size > 2 * 1024 * 1024 && quality > 0.45) {
+            quality = Math.round((quality - 0.08) * 100) / 100;
+            blob = await canvasToJpeg(canvas, quality);
+        }
+        if (!blob) {
+            throw new Error('compression');
+        }
+
+        const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+        return new File([blob], baseName + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+    }
+
+    input?.addEventListener('change', async function () {
+        const file = this.files && this.files[0];
         if (!file) {
             if (nameEl) nameEl.textContent = 'Aucun fichier sélectionné';
             if (preview) preview.style.display = 'none';
+            if (statusEl) statusEl.textContent = '';
             return;
         }
+        if (!file.type.startsWith('image/')) {
+            this.value = '';
+            alert('Veuillez sélectionner une image.');
+            return;
+        }
+
+        preparing = true;
+        if (submitBtn) submitBtn.disabled = true;
         if (nameEl) nameEl.textContent = file.name;
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            if (previewImage) previewImage.src = e.target.result;
-            if (preview) preview.style.display = 'block';
-        };
-        reader.readAsDataURL(file);
+        if (statusEl) statusEl.textContent = 'Préparation de la photo…';
+        if (preview) preview.style.display = 'block';
+
+        try {
+            const prepared = await toPortraitFile(file);
+            const transfer = new DataTransfer();
+            transfer.items.add(prepared);
+            input.files = transfer.files;
+            if (previewImage) previewImage.src = URL.createObjectURL(prepared);
+            if (nameEl) nameEl.textContent = prepared.name;
+            if (statusEl) {
+                const reduced = prepared.size < file.size;
+                statusEl.textContent = reduced
+                    ? 'Photo adaptée en portrait (' + formatSize(file.size) + ' → ' + formatSize(prepared.size) + ').'
+                    : 'Photo en portrait (' + formatSize(prepared.size) + ').';
+            }
+        } catch (error) {
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                if (previewImage) previewImage.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+            if (statusEl) statusEl.textContent = 'La photo sera compressée et mise en portrait à l’enregistrement.';
+        } finally {
+            preparing = false;
+            if (submitBtn) submitBtn.disabled = false;
+        }
     });
 
     form?.addEventListener('submit', function (e) {
+        if (preparing) {
+            e.preventDefault();
+            return;
+        }
         if (!input || !input.files || !input.files[0]) {
             e.preventDefault();
             alert('Veuillez d’abord choisir une photo.');

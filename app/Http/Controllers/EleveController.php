@@ -517,12 +517,12 @@ class EleveController extends Controller
         }
 
         $request->validate([
-            'photo_profil' => 'required|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
+            'photo_profil' => 'required|image|mimes:jpeg,png,jpg,gif,webp|max:20480',
         ], [
             'photo_profil.required' => 'Veuillez sélectionner une photo.',
             'photo_profil.image' => 'Le fichier doit être une image.',
             'photo_profil.mimes' => 'Formats acceptés : JPG, PNG, GIF ou WEBP.',
-            'photo_profil.max' => 'La photo ne doit pas dépasser 2 Mo.',
+            'photo_profil.max' => 'La photo dépasse 20 Mo et ne peut pas être compressée.',
         ]);
 
         try {
@@ -530,11 +530,9 @@ class EleveController extends Controller
                 $this->imageService->deleteImage($eleve->utilisateur->photo_profil);
             }
 
-            $photoPath = $this->imageService->resizeAndSaveImage(
+            $photoPath = $this->imageService->savePortraitPhoto(
                 $request->file('photo_profil'),
-                'profile_images',
-                300,
-                300
+                'profile_images'
             );
 
             $eleve->utilisateur->photo_profil = $photoPath;
