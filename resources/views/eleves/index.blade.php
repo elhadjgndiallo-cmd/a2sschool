@@ -17,6 +17,16 @@ use Illuminate\Support\Facades\Storage;
             object-fit: cover !important;
         }
     }
+
+    a.eleve-nom-link {
+        color: inherit;
+        text-decoration: none;
+    }
+
+    a.eleve-nom-link:hover {
+        color: inherit;
+        text-decoration: underline;
+    }
 </style>
 
 <div class="container-fluid">
@@ -98,7 +108,7 @@ use Illuminate\Support\Facades\Storage;
                                     @else
                                         <a href="{{ route('eleves.index', array_merge(request()->all(), ['sort' => 'name_asc'])) }}" 
                                            class="btn btn-outline-success flex-fill" 
-                                           title="Trier par ordre alphabétique (A-Z)">
+                                           title="Trier la liste par nom, de A à Z">
                                             <i class="fas fa-sort-alpha-down"></i>
                                             <span class="d-none d-sm-inline">Trier A-Z</span>
                                         </a>
@@ -200,10 +210,14 @@ use Illuminate\Support\Facades\Storage;
                                             <span class="badge bg-info">{{ $eleve->numero_etudiant ?? 'N/A' }}</span>
                                         </td>
                                         <td>
-                                            <strong>{{ $eleve->utilisateur->prenom ?? 'N/A' }}</strong>
+                                            <a href="{{ route('eleves.show', $eleve) }}" class="eleve-nom-link">
+                                                <strong>{{ $eleve->utilisateur->prenom ?? 'N/A' }}</strong>
+                                            </a>
                         </td>
                         <td class="col-sticky">
-                                            <strong>{{ $eleve->utilisateur->nom ?? 'N/A' }}</strong>
+                                            <a href="{{ route('eleves.show', $eleve) }}" class="eleve-nom-link">
+                                                <strong>{{ $eleve->utilisateur->nom ?? 'N/A' }}</strong>
+                                            </a>
                         </td>
                         <td>
                                             <strong>{{ $eleve->classe->nom ?? 'N/A' }}</strong>

@@ -135,20 +135,18 @@ class EleveController extends Controller
         
         // Gestion du tri
         $sort = $request->get('sort', 'default');
+        $query->join('utilisateurs', 'eleves.utilisateur_id', '=', 'utilisateurs.id')
+              ->select('eleves.*');
+
         if ($sort === 'name_asc') {
-            // Tri A-Z par prénom puis nom via la relation utilisateur
-            $query->join('utilisateurs', 'eleves.utilisateur_id', '=', 'utilisateurs.id')
-                  ->orderBy('utilisateurs.prenom', 'asc')
-                  ->orderBy('utilisateurs.nom', 'asc')
-                  ->select('eleves.*')
-                  ->distinct();
+            // Même ordre que l'impression : nom puis prénom, sans tenir compte de la casse
+            $query->orderByRaw('LOWER(utilisateurs.nom) asc')
+                  ->orderByRaw('LOWER(utilisateurs.prenom) asc')
+                  ->orderBy('eleves.id');
         } else {
-            // Tri par défaut par prénom puis nom
-            $query->join('utilisateurs', 'eleves.utilisateur_id', '=', 'utilisateurs.id')
-                  ->orderBy('utilisateurs.prenom', 'asc')
-                  ->orderBy('utilisateurs.nom', 'asc')
-                  ->select('eleves.*')
-                  ->distinct();
+            $query->orderByRaw('LOWER(utilisateurs.prenom) asc')
+                  ->orderByRaw('LOWER(utilisateurs.nom) asc')
+                  ->orderBy('eleves.id');
         }
         
         $eleves = $query->paginate($perPage)

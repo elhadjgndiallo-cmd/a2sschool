@@ -1079,9 +1079,14 @@
                         return;
                     }
                     const href = row.getAttribute('data-href');
-                    if (href) {
-                        window.location.href = href;
+                    if (!href) {
+                        return;
                     }
+                    if (e.ctrlKey || e.metaKey) {
+                        window.open(href, '_blank', 'noopener,noreferrer');
+                        return;
+                    }
+                    window.location.href = href;
                 });
 
                 row.addEventListener('keydown', function(e) {
