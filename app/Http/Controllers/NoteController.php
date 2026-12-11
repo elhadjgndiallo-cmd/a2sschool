@@ -3139,14 +3139,13 @@ class NoteController extends Controller implements HasMiddleware
             return redirect()->back()->with('error', 'Aucune année scolaire active trouvée.');
         }
         
-        // Récupérer les classes selon le rôle
         if ($user->isAdmin() || $user->role === 'personnel_admin') {
             $classes = Classe::actif()->visiblesPourUtilisateur()
                 ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
                     $query->where('annee_scolaire_id', $anneeScolaireActive->id);
                 })
+                ->orderBy('nom')
                 ->get();
-            $enseignants = Enseignant::listeDeroulante();
         } else if ($user->isTeacher()) {
             $enseignant = $user->enseignant;
             $classes = Classe::actif()->visiblesPourUtilisateur()
@@ -3156,136 +3155,51 @@ class NoteController extends Controller implements HasMiddleware
                 ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
                     $query->where('annee_scolaire_id', $anneeScolaireActive->id);
                 })
+                ->orderBy('nom')
                 ->get();
-            $enseignants = collect([$enseignant]);
         } else {
             $classes = collect();
-            $enseignants = collect();
         }
-        
-        $matieres = Matiere::listeDeroulante();
-        
-        return view('notes.fiche-selection', compact('classes', 'enseignants', 'matieres', 'anneeScolaireActive'));
+
+        return view('notes.fiche-selection', compact('classes', 'anneeScolaireActive'));
     }
 
     /**
-     * Générer la fiche de notes pour l'enseignant (format A4 paysage)
+     * Fiche de notes à imprimer (A4 portrait) — classe seulement, colonnes à remplir à la main.
      */
-    public function ficheNotes(Request $request, $classeId, $enseignantId, $matiereId)
+    public function ficheNotes(Request $request, $classeId)
     {
-        // Récupérer l'année scolaire active
+        if (!auth()->user()->hasPermission('notes.view')) {
+            return redirect()->back()->with('error', 'Vous n\'êtes pas autorisé, veuillez contacter l\'administrateur.');
+        }
+
         $anneeScolaireActive = \App\Models\AnneeScolaire::anneeActive();
-        
+
         if (!$anneeScolaireActive) {
             return redirect()->back()->with('error', 'Aucune année scolaire active trouvée. Veuillez activer une année scolaire.');
         }
-        
-        // Récupérer les mois sélectionnés
-        $moisSelectionnes = $request->input('mois', []);
-        
-        if (empty($moisSelectionnes)) {
-            return redirect()->back()->with('error', 'Veuillez sélectionner au moins un mois.');
-        }
-        
-        // Convertir les mois en entiers et les trier
-        $moisSelectionnes = array_map('intval', $moisSelectionnes);
-        sort($moisSelectionnes);
-        
-        // Récupérer la classe
+
         $classe = Classe::findOrFail($classeId);
-        
-        // Récupérer l'enseignant
-        $enseignant = Enseignant::with('utilisateur')->findOrFail($enseignantId);
-        
-        // Récupérer la matière
-        $matiere = Matiere::findOrFail($matiereId);
-        
-        // Récupérer les élèves de la classe pour l'année scolaire active, triés par prénom puis nom
+
         $eleves = Eleve::where('eleves.classe_id', $classeId)
             ->where('eleves.annee_scolaire_id', $anneeScolaireActive->id)
             ->where('eleves.actif', true)
             ->join('utilisateurs', 'eleves.utilisateur_id', '=', 'utilisateurs.id')
             ->select('eleves.*')
-            ->orderBy('utilisateurs.prenom', 'asc')
             ->orderBy('utilisateurs.nom', 'asc')
+            ->orderBy('utilisateurs.prenom', 'asc')
             ->with('utilisateur')
             ->get();
-        
-        // Récupérer les informations de l'établissement
+
         $etablissement = \App\Models\Etablissement::principal();
-        
-        // Noms des mois en français
-        $nomsMois = [
-            1 => 'Janvier', 2 => 'Février', 3 => 'Mars', 4 => 'Avril',
-            5 => 'Mai', 6 => 'Juin', 7 => 'Juillet', 8 => 'Août',
-            9 => 'Septembre', 10 => 'Octobre', 11 => 'Novembre', 12 => 'Décembre'
-        ];
-        
-        // Préparer les données des élèves avec leurs notes
-        $elevesAvecNotes = [];
-        $annee = $anneeScolaireActive->date_debut->year;
-        
-        foreach ($eleves as $eleve) {
-            // Récupérer les notes de l'élève pour cette matière
-            $notes = Note::where('eleve_id', $eleve->id)
-                ->where('matiere_id', $matiereId)
-                ->where('enseignant_id', $enseignantId)
-                ->get();
-            
-            // Calculer les moyennes des notes cours et composition
-            $sommeNoteCours = 0;
-            $sommeNoteComposition = 0;
-            $nombreNotesCours = 0;
-            $nombreNotesComposition = 0;
-            
-            foreach ($notes as $note) {
-                if ($note->note_cours !== null) {
-                    $sommeNoteCours += $note->note_cours;
-                    $nombreNotesCours++;
-                }
-                if ($note->note_composition !== null) {
-                    $sommeNoteComposition += $note->note_composition;
-                    $nombreNotesComposition++;
-                }
-            }
-            
-            $moyenneCours = $nombreNotesCours > 0 ? round($sommeNoteCours / $nombreNotesCours, 2) : null;
-            $moyenneComposition = $nombreNotesComposition > 0 ? round($sommeNoteComposition / $nombreNotesComposition, 2) : null;
-            
-            // Récupérer les tests mensuels pour les mois sélectionnés
-            $notesMensuelles = [];
-            foreach ($moisSelectionnes as $mois) {
-                $testMensuel = TestMensuel::where('eleve_id', $eleve->id)
-                    ->where('matiere_id', $matiereId)
-                    ->where('enseignant_id', $enseignantId)
-                    ->where('mois', $mois)
-                    ->where('annee', $annee)
-                    ->first();
-                
-                $notesMensuelles[$mois] = $testMensuel ? $testMensuel->note : null;
-            }
-            
-            $elevesAvecNotes[] = [
-                'eleve' => $eleve,
-                'notes_mensuelles' => $notesMensuelles,
-                'moyenne_cours' => $moyenneCours,
-                'moyenne_composition' => $moyenneComposition
-            ];
-        }
-        
-        // Diviser les élèves en groupes de 30 pour la pagination
-        $elevesParPage = collect($elevesAvecNotes)->chunk(30);
-        
+        $elevesParPage = $eleves->chunk(22);
+
         return view('notes.fiche-notes', compact(
             'classe',
-            'enseignant',
-            'matiere',
-            'elevesAvecNotes',
+            'eleves',
             'elevesParPage',
             'anneeScolaireActive',
-            'etablissement',
-            'moisSelectionnes',
-            'nomsMois'
+            'etablissement'
         ));
     }
 
