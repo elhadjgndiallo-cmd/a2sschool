@@ -1290,6 +1290,7 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
     // Routes pour la gestion des cartes scolaires (Admin seulement)
     Route::middleware('role:admin,personnel_admin')->group(function () {
         // Routes spécifiques AVANT les routes resource pour éviter les conflits
+        Route::post('/cartes-scolaires/creer-plusieurs', [CarteScolaireController::class, 'creerPlusieurs'])->name('cartes-scolaires.creer-plusieurs');
         Route::get('/cartes-scolaires/imprimer-plusieurs', [CarteScolaireController::class, 'imprimerPlusieurs'])->name('cartes-scolaires.imprimer-plusieurs');
         Route::post('/cartes-scolaires/renouveler-plusieurs', [CarteScolaireController::class, 'renouvelerPlusieurs'])->name('cartes-scolaires.renouveler-plusieurs');
         Route::get('/cartes-scolaires/{cartes_scolaire}/imprimer', [CarteScolaireController::class, 'imprimer'])->name('cartes-scolaires.imprimer');

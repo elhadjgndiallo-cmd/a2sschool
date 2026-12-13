@@ -1090,6 +1090,9 @@
                 });
 
                 row.addEventListener('keydown', function(e) {
+                    if (e.target.closest('a, button, form, input, select, label, textarea')) {
+                        return;
+                    }
                     if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         const href = row.getAttribute('data-href');

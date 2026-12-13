@@ -212,6 +212,91 @@ class CarteScolaireController extends Controller
     }
 
     /**
+     * Crée une carte standard pour chaque élève coché qui n'en a pas encore.
+     */
+    public function creerPlusieurs(Request $request)
+    {
+        $request->validate([
+            'eleve_ids' => 'required|array|min:1|max:200',
+            'eleve_ids.*' => 'integer|exists:eleves,id',
+        ], [
+            'eleve_ids.required' => 'Cochez au moins un élève.',
+            'eleve_ids.min' => 'Cochez au moins un élève.',
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $request->input('eleve_ids'))));
+        $dateExpiration = $this->dateExpirationCarteStandard();
+        $creees = [];
+        $dejaActives = 0;
+
+        try {
+            DB::transaction(function () use ($ids, $dateExpiration, &$creees, &$dejaActives) {
+                $eleves = Eleve::with('utilisateur')->whereIn('id', $ids)->get();
+
+                foreach ($eleves as $eleve) {
+                    $aDejaUneCarte = CarteScolaire::where('eleve_id', $eleve->id)
+                        ->where('statut', 'active')
+                        ->exists();
+
+                    if ($aDejaUneCarte || !$eleve->utilisateur) {
+                        $dejaActives++;
+                        continue;
+                    }
+
+                    $creees[] = $this->creerCarteStandard($eleve, $dateExpiration)->id;
+                }
+            });
+        } catch (\Exception $e) {
+            return redirect()->back()->with('error', 'Erreur lors de la création des cartes : ' . $e->getMessage());
+        }
+
+        $count = count($creees);
+        if ($count === 0) {
+            return redirect()->back()->with('error', 'Aucune carte créée. Les élèves cochés ont déjà une carte active.');
+        }
+
+        $message = $count . ' carte' . ($count > 1 ? 's' : '') . ' scolaire' . ($count > 1 ? 's' : '') . ' créée' . ($count > 1 ? 's' : '') . '.';
+        if ($dejaActives > 0) {
+            $message .= ' ' . $dejaActives . ' élève' . ($dejaActives > 1 ? 's avaient' : ' avait') . ' déjà une carte active.';
+        }
+
+        return redirect()->route('cartes-scolaires.index', ['statut' => 'active'])
+            ->with('success', $message)
+            ->with('nouvelles_cartes', $creees);
+    }
+
+    private function dateExpirationCarteStandard(): string
+    {
+        $expiration = now()->month > 6
+            ? now()->addYear()->month(6)->day(30)
+            : now()->month(6)->day(30);
+
+        if ($expiration->isPast()) {
+            $expiration = $expiration->addYear();
+        }
+
+        return $expiration->toDateString();
+    }
+
+    private function creerCarteStandard(Eleve $eleve, string $dateExpiration): CarteScolaire
+    {
+        $numeroCarte = CarteScolaire::genererNumeroCarte();
+
+        return CarteScolaire::create([
+            'eleve_id' => $eleve->id,
+            'numero_carte' => $numeroCarte,
+            'date_emission' => now()->toDateString(),
+            'date_expiration' => $dateExpiration,
+            'statut' => 'active',
+            'type_carte' => 'standard',
+            'photo_path' => $eleve->utilisateur->photo_profil ?? null,
+            'qr_code' => $this->genererQrCodeCarte($numeroCarte),
+            'observations' => null,
+            'emise_par' => auth()->id(),
+        ]);
+    }
+
+    /**
      * Imprimer plusieurs cartes scolaires (8 par page A4)
      */
     public function imprimerPlusieurs(Request $request)

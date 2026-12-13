@@ -7,6 +7,9 @@ use Illuminate\Support\Facades\Storage;
 @endphp
 
 @section('content')
+@php
+    $peutCreerCartes = auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isPersonnelAdmin() || auth()->user()->isSuperAdmin());
+@endphp
 <style>
     @media (max-width: 768px) {
         .avatar-sm img,
@@ -44,6 +47,13 @@ use Illuminate\Support\Facades\Storage;
                             <span class="d-none d-sm-inline">Imprimer</span>
                             <span class="d-sm-none">Print</span>
                         </a>
+                        @if($peutCreerCartes)
+                            <button type="submit" class="btn btn-primary" id="btnCreerCartes" form="formCartesGroupe" disabled>
+                                <i class="fas fa-id-card me-1"></i>
+                                <span class="d-none d-sm-inline">Créer les cartes</span>
+                                <span class="d-sm-none">Cartes</span>
+                            </button>
+                        @endif
                         <a href="{{ route('eleves.create') }}" class="btn btn-primary">
                             <i class="fas fa-user-plus me-1"></i>
                             <span class="d-none d-sm-inline">Nouvelle Inscription</span>
@@ -62,6 +72,14 @@ use Illuminate\Support\Facades\Storage;
 @if(session('success'))
 <div class="alert alert-success alert-dismissible fade show" role="alert">
     {{ session('success') }}
+                            <button type="button" class="close" data-dismiss="alert">
+                                <span>&times;</span>
+                            </button>
+</div>
+@endif
+@if(session('error'))
+<div class="alert alert-warning alert-dismissible fade show" role="alert">
+    {{ session('error') }}
                             <button type="button" class="close" data-dismiss="alert">
                                 <span>&times;</span>
                             </button>
@@ -183,11 +201,21 @@ use Illuminate\Support\Facades\Storage;
                         </small>
                     </div>
 
+                    @if($peutCreerCartes)
+                    <form method="POST" action="{{ route('cartes-scolaires.creer-plusieurs') }}" id="formCartesGroupe">
+                        @csrf
+                    @endif
+
                     <!-- Tableau simplifié -->
                     <div class="table-responsive">
                         <table class="table table-striped" id="elevesTable">
                             <thead class="thead-dark">
                     <tr>
+                                    @if($peutCreerCartes)
+                                    <th style="width: 2.5rem;">
+                                        <input type="checkbox" id="eleveCheckAll" title="Cocher les élèves de cette page" aria-label="Cocher les élèves de cette page">
+                                    </th>
+                                    @endif
                                     <th class="hide-sm">Profil</th>
                         <th class="hide-mobile">Matricule</th>
                                     <th>Prénom</th>
@@ -200,6 +228,13 @@ use Illuminate\Support\Facades\Storage;
                 <tbody>
                     @forelse($eleves as $eleve)
                                     <tr class="table-row-clickable" data-href="{{ route('eleves.show', $eleve) }}" role="button" tabindex="0">
+                        @if($peutCreerCartes)
+                        <td>
+                            <label class="d-block mb-0">
+                                <input type="checkbox" name="eleve_ids[]" value="{{ $eleve->id }}" aria-label="Sélectionner {{ $eleve->utilisateur->prenom ?? '' }} {{ $eleve->utilisateur->nom ?? '' }}">
+                            </label>
+                        </td>
+                        @endif
                         <td class="hide-sm">
                             <x-profile-image 
                                 :photo-path="$eleve->utilisateur->photo_profil ?? null"
@@ -239,7 +274,7 @@ use Illuminate\Support\Facades\Storage;
                     </tr>
                     @empty
                     <tr>
-                                        <td colspan="7" class="text-center text-muted">
+                                        <td colspan="{{ $peutCreerCartes ? 8 : 7 }}" class="text-center text-muted">
                                             <i class="fas fa-inbox fa-2x mb-2"></i>
                                             <br>
                                             Aucun élève trouvé
@@ -249,6 +284,9 @@ use Illuminate\Support\Facades\Storage;
                 </tbody>
             </table>
         </div>
+                    @if($peutCreerCartes)
+                    </form>
+                    @endif
         
                     <!-- Pagination des élèves -->
                 @if($eleves->hasPages())
@@ -307,8 +345,46 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // Vérifier que la fonction est disponible après le chargement du DOM
-    console.log('Après DOM chargé, fonction confirmPermanentDelete:', typeof confirmPermanentDelete);
+    const formCartes = document.getElementById('formCartesGroupe');
+    const checkAll = document.getElementById('eleveCheckAll');
+    const boutonCartes = document.getElementById('btnCreerCartes');
+
+    if (formCartes && checkAll && boutonCartes) {
+        const casesEleves = function () {
+            return Array.from(formCartes.querySelectorAll('input[name="eleve_ids[]"]'));
+        };
+
+        const rafraichirSelection = function () {
+            const cases = casesEleves();
+            const coches = cases.filter(function (c) { return c.checked; }).length;
+            boutonCartes.disabled = coches === 0;
+            checkAll.checked = cases.length > 0 && coches === cases.length;
+            checkAll.indeterminate = coches > 0 && coches < cases.length;
+        };
+
+        checkAll.addEventListener('change', function () {
+            casesEleves().forEach(function (c) { c.checked = checkAll.checked; });
+            rafraichirSelection();
+        });
+
+        formCartes.addEventListener('change', function (e) {
+            if (e.target && e.target.name === 'eleve_ids[]') {
+                rafraichirSelection();
+            }
+        });
+
+        formCartes.addEventListener('submit', function (e) {
+            const coches = casesEleves().filter(function (c) { return c.checked; }).length;
+            if (coches === 0) {
+                e.preventDefault();
+                return;
+            }
+            const message = 'Créer une carte scolaire pour ' + coches + ' élève' + (coches > 1 ? 's' : '') + ' ?';
+            if (!window.confirm(message)) {
+                e.preventDefault();
+            }
+        });
+    }
 });
 
 function toggleAdvancedFilters() {
