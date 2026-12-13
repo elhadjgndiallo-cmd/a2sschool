@@ -339,9 +339,13 @@ class CarteScolaireController extends Controller
      */
     public function renouveler(CarteScolaire $cartes_scolaire)
     {
-        $cartes_scolaire->load(['eleve.utilisateur']);
-        
-        return view('cartes-scolaires.renouveler', compact('cartes_scolaire'));
+        $cartes_scolaire->load(['eleve.utilisateur', 'eleve.classe', 'eleve.anneeScolaire']);
+        $inscriptionActuelle = $cartes_scolaire->eleve
+            ? $this->inscriptionAnneeEnCours($cartes_scolaire->eleve)
+            : null;
+        $anneeActive = AnneeScolaire::anneeActive();
+
+        return view('cartes-scolaires.renouveler', compact('cartes_scolaire', 'inscriptionActuelle', 'anneeActive'));
     }
 
     /**
@@ -355,16 +359,20 @@ class CarteScolaireController extends Controller
         ]);
 
         try {
-            DB::transaction(function () use ($request, $cartes_scolaire) {
-                $this->creerCarteRenouvelee(
+            $nouvelle = null;
+            DB::transaction(function () use ($request, $cartes_scolaire, &$nouvelle) {
+                $nouvelle = $this->creerCarteRenouvelee(
                     $cartes_scolaire,
                     $request->date_expiration,
                     $request->observations
                 );
             });
 
+            $nouvelle->load('eleve.classe');
+            $classe = $nouvelle->eleve->classe->nom ?? 'non assignée';
+
             return redirect()->route('cartes-scolaires.index')
-                ->with('success', 'Carte scolaire renouvelée avec les informations actuelles de l\'élève.');
+                ->with('success', 'Carte scolaire renouvelée pour la classe actuelle : ' . $classe . '.');
 
         } catch (\Exception $e) {
             return redirect()->back()
@@ -393,9 +401,17 @@ class CarteScolaireController extends Controller
             ->whereIn('statut', ['active', 'expiree', 'suspendue']);
 
         if ($request->boolean('toute_classe') && $request->filled('classe_id')) {
-            $query->whereHas('eleve', function ($q) use ($request) {
-                $q->where('classe_id', $request->classe_id)->where('actif', true);
-            });
+            $annee = AnneeScolaire::anneeActive();
+            $utilisateurs = Eleve::query()
+                ->where('classe_id', $request->classe_id)
+                ->where('actif', true)
+                ->when($annee, function ($q) use ($annee) {
+                    $q->where('annee_scolaire_id', $annee->id);
+                })
+                ->pluck('utilisateur_id');
+
+            $eleveIds = Eleve::whereIn('utilisateur_id', $utilisateurs)->pluck('id');
+            $query->whereIn('eleve_id', $eleveIds);
         } else {
             $ids = array_filter((array) $request->input('cartes', []));
             if ($ids === []) {
@@ -404,23 +420,30 @@ class CarteScolaireController extends Controller
             $query->whereIn('id', $ids);
         }
 
-        $cartes = $query->orderByDesc('date_emission')->get()->unique('eleve_id');
+        $cartes = $query->orderByDesc('date_emission')->get()->unique(function ($carte) {
+            return $carte->eleve->utilisateur_id ?? ('eleve-' . $carte->eleve_id);
+        });
 
         if ($cartes->isEmpty()) {
             return redirect()->back()->with('error', 'Aucune carte renouvelable dans la sélection (déjà annulées).');
         }
 
         $nouvellesIds = [];
+        $ignores = [];
 
         try {
-            DB::transaction(function () use ($request, $cartes, &$nouvellesIds) {
+            DB::transaction(function () use ($request, $cartes, &$nouvellesIds, &$ignores) {
                 foreach ($cartes as $carte) {
-                    $nouvelle = $this->creerCarteRenouvelee(
-                        $carte,
-                        $request->date_expiration,
-                        $request->observations
-                    );
-                    $nouvellesIds[] = $nouvelle->id;
+                    try {
+                        $nouvelle = $this->creerCarteRenouvelee(
+                            $carte,
+                            $request->date_expiration,
+                            $request->observations
+                        );
+                        $nouvellesIds[] = $nouvelle->id;
+                    } catch (\RuntimeException $e) {
+                        $ignores[] = $e->getMessage();
+                    }
                 }
             });
         } catch (\Exception $e) {
@@ -428,9 +451,17 @@ class CarteScolaireController extends Controller
         }
 
         $count = count($nouvellesIds);
+        if ($count === 0) {
+            return redirect()->back()->with('error', 'Aucune carte renouvelée. ' . implode(' ', $ignores));
+        }
+
+        $message = $count . ' carte' . ($count > 1 ? 's' : '') . ' renouvelée' . ($count > 1 ? 's' : '') . ' avec la classe de l\'année en cours.';
+        if ($ignores !== []) {
+            $message .= ' Non renouvelées : ' . implode(' ', $ignores);
+        }
 
         return redirect()->route('cartes-scolaires.index', ['statut' => 'active'])
-            ->with('success', $count . ' carte' . ($count > 1 ? 's' : '') . ' renouvelée' . ($count > 1 ? 's' : '') . ' avec les informations actuelles des élèves.')
+            ->with('success', $message)
             ->with('nouvelles_cartes', $nouvellesIds);
     }
 
@@ -449,27 +480,63 @@ class CarteScolaireController extends Controller
             throw new \RuntimeException('Élève introuvable pour la carte ' . $ancienne->numero_carte . '.');
         }
 
+        $nom = trim(($eleve->utilisateur->prenom ?? '') . ' ' . ($eleve->utilisateur->nom ?? ''));
+        $inscription = $this->inscriptionAnneeEnCours($eleve);
+
+        if (!$inscription || !$inscription->utilisateur) {
+            throw new \RuntimeException($nom . ' n\'est pas inscrit pour l\'année en cours.');
+        }
+
+        $aDejaUneCarte = CarteScolaire::where('eleve_id', $inscription->id)
+            ->where('statut', 'active')
+            ->where('id', '!=', $ancienne->id)
+            ->exists();
+
+        if ($aDejaUneCarte) {
+            $classe = $inscription->classe->nom ?? 'l\'année en cours';
+            throw new \RuntimeException($nom . ' a déjà une carte active en ' . $classe . '.');
+        }
+
         $note = trim((string) $ancienne->observations);
         $ancienne->update([
             'statut' => 'annulee',
-            'observations' => trim($note . "\nRenouvelée le " . now()->format('d/m/Y') . ' (données actualisées)'),
+            'observations' => trim($note . "\nRenouvelée le " . now()->format('d/m/Y') . ' pour la classe actuelle.'),
         ]);
 
         $numeroCarte = CarteScolaire::genererNumeroCarte();
         $dateEmission = now()->toDateString();
 
         return CarteScolaire::create([
-            'eleve_id' => $eleve->id,
+            'eleve_id' => $inscription->id,
             'numero_carte' => $numeroCarte,
             'date_emission' => $dateEmission,
             'date_expiration' => $dateExpiration,
             'statut' => 'active',
             'type_carte' => 'remplacement',
-            'photo_path' => $eleve->utilisateur->photo_profil ?? null,
+            'photo_path' => $inscription->utilisateur->photo_profil ?? null,
             'qr_code' => $this->genererQrCodeCarte($numeroCarte),
             'observations' => $observations,
             'emise_par' => auth()->id(),
         ]);
+    }
+
+    /**
+     * Inscription de l'année scolaire active pour la même personne.
+     * Après un passage (10e vers 11e), c'est une nouvelle ligne élève.
+     */
+    private function inscriptionAnneeEnCours(Eleve $eleve): ?Eleve
+    {
+        $annee = AnneeScolaire::anneeActive();
+
+        $query = Eleve::with(['utilisateur', 'classe', 'anneeScolaire'])
+            ->where('utilisateur_id', $eleve->utilisateur_id)
+            ->where('actif', true);
+
+        if ($annee) {
+            $query->where('annee_scolaire_id', $annee->id);
+        }
+
+        return $query->orderByDesc('id')->first();
     }
 
     private function genererQrCodeCarte(string $numeroCarte): string

@@ -51,6 +51,8 @@
                                                         <strong>{{ $cartes_scolaire->eleve->utilisateur->nom }} {{ $cartes_scolaire->eleve->utilisateur->prenom }}</strong>
                                                         <br>
                                                         <small class="text-muted">{{ $cartes_scolaire->eleve->numero_etudiant }}</small>
+                                                        <br>
+                                                        <small class="text-muted">Classe de cette carte : {{ $cartes_scolaire->eleve->classe->nom ?? 'Non assigné' }}</small>
                                                     </div>
                                                 </div>
                                             </div>
@@ -112,6 +114,23 @@
                                         <h5 class="card-title">Nouvelle carte</h5>
                                     </div>
                                     <div class="card-body">
+                                        @if($inscriptionActuelle)
+                                            <div class="alert alert-success">
+                                                <strong>Classe de la nouvelle carte :</strong>
+                                                {{ $inscriptionActuelle->classe->nom ?? 'Non assigné' }}
+                                                @if($anneeActive)
+                                                    — {{ $anneeActive->nom }}
+                                                @endif
+                                                @if($inscriptionActuelle->id !== $cartes_scolaire->eleve_id)
+                                                    <br>
+                                                    <span class="small">Passage depuis {{ $cartes_scolaire->eleve->classe->nom ?? 'l\'ancienne classe' }}.</span>
+                                                @endif
+                                            </div>
+                                        @else
+                                            <div class="alert alert-danger">
+                                                Cet élève n'est pas inscrit pour l'année en cours. Réinscrivez-le dans sa nouvelle classe avant de renouveler la carte.
+                                            </div>
+                                        @endif
                                         <div class="mb-3">
                                             <label for="date_expiration" class="form-label">Date d'expiration de la nouvelle carte <span class="text-danger">*</span></label>
                                             <input type="date" 
@@ -147,6 +166,7 @@
                                                 <li>L'ancienne carte sera automatiquement annulée</li>
                                                 <li>Un nouveau numéro de carte sera généré</li>
                                                 <li>Un nouveau QR code sera créé</li>
+                                                <li>La nouvelle carte reprend la classe de l'année en cours, y compris après un passage</li>
                                                 <li>La nouvelle carte sera de type "Remplacement"</li>
                                                 <li>La nouvelle carte sera immédiatement active</li>
                                             </ul>
@@ -174,7 +194,7 @@
                                     <a href="{{ route('cartes-scolaires.show', $cartes_scolaire) }}" class="btn btn-secondary me-2">
                                         <i class="fas fa-times me-2"></i>Annuler
                                     </a>
-                                    <button type="submit" class="btn btn-success">
+                                    <button type="submit" class="btn btn-success" @if(!$inscriptionActuelle) disabled @endif>
                                         <i class="fas fa-sync me-2"></i>Renouveler la carte
                                     </button>
                                 </div>

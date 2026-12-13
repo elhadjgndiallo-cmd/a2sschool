@@ -345,8 +345,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 </div>
                 <div class="modal-body">
                     <p class="mb-3">
-                        Chaque nouvelle carte reprendra les <strong>informations actuelles de l’élève</strong>
-                        (nom, prénom, photo, classe, matricule). L’ancienne carte sera annulée.
+                        Chaque nouvelle carte reprend la <strong>classe de l’année en cours</strong>.
+                        Un élève passé de la 10<sup>e</sup> à la 11<sup>e</sup> reçoit une carte pour sa nouvelle classe.
+                        L’ancienne carte est annulée. Un élève non réinscrit n’est pas renouvelé.
                     </p>
                     <div class="mb-3">
                         <label for="date_expiration_lot" class="form-label">Date d’expiration des nouvelles cartes <span class="text-danger">*</span></label>
