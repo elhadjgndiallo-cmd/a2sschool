@@ -933,6 +933,7 @@ Route::post('/test-delete-emploi-temps/{id}', function($id) {
         Route::put('/accounts/{adminAccount}/permissions', [\App\Http\Controllers\AdminAccountController::class, 'updatePermissions'])->name('admin.accounts.update-permissions')->middleware('check.permission:admin.accounts.edit');
         Route::post('/accounts/{adminAccount}/reset-password', [\App\Http\Controllers\AdminAccountController::class, 'resetPassword'])->name('admin.accounts.reset-password')->middleware('check.permission:admin.accounts.edit');
         Route::post('/accounts/{adminAccount}/toggle-status', [\App\Http\Controllers\AdminAccountController::class, 'toggleStatus'])->name('admin.accounts.toggle-status')->middleware('check.permission:admin.accounts.edit');
+        Route::post('/accounts/{adminAccount}/lier-enseignant', [\App\Http\Controllers\AdminAccountController::class, 'lierEnseignant'])->name('admin.accounts.lier-enseignant')->middleware('check.permission:admin.accounts.edit');
         
         // Notifications - Création et gestion (Admin seulement)
         Route::get('/notifications/create', [NotificationController::class, 'create'])->name('notifications.create');

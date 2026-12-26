@@ -313,6 +313,57 @@ class Utilisateur extends Authenticatable
     }
 
     /**
+     * Fusionne un compte enseignant déjà créé dans ce compte admin.
+     * L’e-mail et le mot de passe conservés sont ceux de l’administrateur.
+     */
+    public function fusionnerProfilEnseignantDepuis(self $source): void
+    {
+        if ((int) $source->id === (int) $this->id) {
+            throw new \RuntimeException('Impossible de fusionner un compte avec lui-même.');
+        }
+
+        if ($source->isSuperAdmin() || $this->isSuperAdmin()) {
+            throw new \RuntimeException('Le compte système ne peut pas être fusionné.');
+        }
+
+        if ($source->aProfilPersonnelAdmin() || $source->isAdmin()) {
+            throw new \RuntimeException('Le compte choisi est aussi administrateur. Fusion impossible.');
+        }
+
+        if (!$source->aProfilEnseignant()) {
+            throw new \RuntimeException('Ce compte n’a pas de profil enseignant.');
+        }
+
+        if ($source->eleve()->exists() || $source->parent()->exists()) {
+            throw new \RuntimeException('Ce compte enseignant est lié à un élève ou un parent.');
+        }
+
+        foreach ($source->enseignants()->get() as $ens) {
+            $deja = $this->enseignants()
+                ->where('annee_scolaire_id', $ens->annee_scolaire_id)
+                ->exists();
+            if ($deja) {
+                throw new \RuntimeException('Ce compte admin a déjà un profil enseignant pour la même année scolaire.');
+            }
+        }
+
+        foreach ($source->enseignants()->get() as $ens) {
+            $ens->utilisateur_id = $this->id;
+            $ens->save();
+        }
+
+        if (!$this->photo_profil && $source->photo_profil) {
+            $this->photo_profil = $source->photo_profil;
+            $this->save();
+            $source->photo_profil = null;
+            $source->save();
+        }
+
+        $source->detacherReferencesAvantSuppression((int) $this->id);
+        $source->forcerSuppressionLigneUtilisateur((int) $source->id);
+    }
+
+    /**
      * Un admin peut recevoir un profil enseignant sans nouveau compte.
      */
     public function peutRecevoirProfilEnseignant(): bool

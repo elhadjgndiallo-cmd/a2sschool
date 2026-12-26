@@ -260,10 +260,58 @@ class AdminAccountController extends Controller
      */
     public function show(PersonnelAdministration $adminAccount)
     {
-        $adminAccount->load('utilisateur');
+        $adminAccount->load('utilisateur.enseignants');
         $adminAccount->abortIfSystemAdmin();
         $permissions = $this->getAvailablePermissions();
-        return view('admin.accounts.show', compact('adminAccount', 'permissions'));
+        $enseignantsLien = $adminAccount->utilisateur && !$adminAccount->utilisateur->aProfilEnseignant()
+            ? $this->enseignantsPouvantDevenirAdmin()
+            : collect();
+
+        return view('admin.accounts.show', compact('adminAccount', 'permissions', 'enseignantsLien'));
+    }
+
+    /**
+     * Fusionner un compte enseignant déjà existant avec ce compte admin.
+     */
+    public function lierEnseignant(Request $request, PersonnelAdministration $adminAccount)
+    {
+        $adminAccount->load('utilisateur');
+        $adminAccount->abortIfSystemAdmin();
+
+        if (!auth()->user()->hasPermission('admin.accounts.edit')) {
+            return redirect()->back()->with('error', 'Vous n\'êtes pas autorisé à lier les comptes.');
+        }
+
+        $utilisateur = $adminAccount->utilisateur;
+        if (!$utilisateur) {
+            return redirect()->back()->with('error', 'Ce compte administrateur n’est plus lié à un utilisateur.');
+        }
+
+        $request->validate([
+            'enseignant_id' => 'required|exists:enseignants,id',
+        ]);
+
+        $enseignant = Enseignant::with('utilisateur')->findOrFail($request->enseignant_id);
+        $source = $enseignant->utilisateur;
+
+        if (!$source || !$source->peutRecevoirProfilPersonnelAdmin()) {
+            return redirect()->back()->with('error', 'Cet enseignant ne peut pas être fusionné avec ce compte.');
+        }
+
+        if ($utilisateur->aProfilEnseignant() && !$utilisateur->peutRecevoirProfilEnseignant()) {
+            return redirect()->back()->with('error', 'Ce compte admin a déjà un profil enseignant pour l’année en cours.');
+        }
+
+        try {
+            DB::transaction(function () use ($utilisateur, $source) {
+                $utilisateur->fusionnerProfilEnseignantDepuis($source);
+            });
+        } catch (\Throwable $e) {
+            return redirect()->back()->with('error', $e->getMessage());
+        }
+
+        return redirect()->route('admin.accounts.show', $adminAccount)
+            ->with('success', 'Comptes fusionnés : un seul login (e-mail administrateur). L’ancien e-mail enseignant est libéré.');
     }
 
     /**

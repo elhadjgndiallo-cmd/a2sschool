@@ -58,6 +58,9 @@ use Illuminate\Support\Facades\Storage;
                 <span class="badge bg-{{ $adminAccount->statut === 'actif' ? 'success' : ($adminAccount->statut === 'inactif' ? 'danger' : 'warning') }} fs-6">
                     {{ ucfirst($adminAccount->statut) }}
                 </span>
+                @if($adminAccount->utilisateur && $adminAccount->utilisateur->aProfilEnseignant())
+                    <span class="badge bg-info fs-6">Aussi enseignant</span>
+                @endif
             </div>
         </div>
     </div>
@@ -295,6 +298,44 @@ use Illuminate\Support\Facades\Storage;
         </div>
     </div>
 </div>
+
+@if(auth()->user()->hasPermission('admin.accounts.edit') && $adminAccount->utilisateur && !$adminAccount->utilisateur->aProfilEnseignant() && ($enseignantsLien ?? collect())->count() > 0)
+<div class="card mb-4 no-print">
+    <div class="card-header bg-info text-white">
+        <h5 class="mb-0"><i class="fas fa-link me-2"></i>Fusionner avec un compte enseignant déjà créé</h5>
+    </div>
+    <div class="card-body">
+        <p class="mb-3">
+            Si cette personne a déjà un compte enseignant (autre e-mail), choisissez-le ici.
+            Un seul compte restera : <strong>{{ $adminAccount->utilisateur->email }}</strong>.
+            L’ancien e-mail enseignant sera libéré.
+        </p>
+        <form action="{{ route('admin.accounts.lier-enseignant', $adminAccount) }}" method="POST"
+              onsubmit="return confirm('Fusionner les deux comptes ?\n\nLe login conservé sera : {{ $adminAccount->utilisateur->email }}\nL’ancien compte enseignant (e-mail + mot de passe) sera supprimé.');">
+            @csrf
+            <div class="row g-2 align-items-end">
+                <div class="col-md-8">
+                    <label for="enseignant_id" class="form-label">Compte enseignant à fusionner</label>
+                    <select name="enseignant_id" id="enseignant_id" class="form-select" required>
+                        <option value="">— Choisir l’enseignant —</option>
+                        @foreach($enseignantsLien as $ens)
+                            @php $u = $ens->utilisateur; @endphp
+                            @if($u)
+                            <option value="{{ $ens->id }}">{{ $u->prenom }} {{ $u->nom }} — {{ $u->email }}</option>
+                            @endif
+                        @endforeach
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <button type="submit" class="btn btn-info w-100">
+                        <i class="fas fa-link me-1"></i> Fusionner en un seul compte
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+@endif
 
 <div class="card mb-4 no-print">
     <div class="card-header bg-dark text-white">

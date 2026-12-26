@@ -126,7 +126,7 @@
                                     @endif
                                 @endforeach
                             </select>
-                            <div class="form-text">Si la personne enseigne déjà, choisissez-la ici : même e-mail, même mot de passe, un seul compte.</div>
+                            <div class="form-text">Si la personne enseigne déjà, choisissez-la ici : même e-mail, même mot de passe, un seul compte. Si le compte admin existe déjà, ouvrez sa fiche pour fusionner les deux comptes.</div>
                             @error('enseignant_id')
                                 <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
