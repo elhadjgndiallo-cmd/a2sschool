@@ -3186,8 +3186,8 @@ class NoteController extends Controller implements HasMiddleware
             ->where('eleves.actif', true)
             ->join('utilisateurs', 'eleves.utilisateur_id', '=', 'utilisateurs.id')
             ->select('eleves.*')
-            ->orderBy('utilisateurs.nom', 'asc')
             ->orderBy('utilisateurs.prenom', 'asc')
+            ->orderBy('utilisateurs.nom', 'asc')
             ->with('utilisateur')
             ->get();
 

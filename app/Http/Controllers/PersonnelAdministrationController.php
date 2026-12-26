@@ -49,6 +49,8 @@ class PersonnelAdministrationController extends Controller
      */
     public function store(Request $request)
     {
+        Utilisateur::libererEmailSiCompteAdminRecyclable($request->input('email'));
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
@@ -65,9 +67,13 @@ class PersonnelAdministrationController extends Controller
             'permissions.*' => 'string|in:' . implode(',', array_keys($this->getAvailablePermissions())),
             'observations' => 'nullable|string|max:1000',
             'photo_profil' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048'
+        ], [
+            'email.unique' => 'Cet email est déjà utilisé par un autre compte encore actif (élève, enseignant, parent ou administrateur).',
         ]);
 
         try {
+            DB::beginTransaction();
+
             // Créer l'utilisateur
             $utilisateur = Utilisateur::create([
                 'nom' => $request->nom,
@@ -104,10 +110,14 @@ class PersonnelAdministrationController extends Controller
                 $utilisateur->update(['photo_profil' => $photoPath]);
             }
 
+            DB::commit();
+
             return redirect()->route('personnel-administration.index')
                 ->with('success', 'Personnel d\'administration créé avec succès. Mot de passe par défaut: password123');
 
         } catch (\Exception $e) {
+            DB::rollBack();
+
             return redirect()->back()
                 ->withInput()
                 ->with('error', 'Erreur lors de la création: ' . $e->getMessage());
@@ -229,23 +239,14 @@ class PersonnelAdministrationController extends Controller
         $personnelAdministration->abortIfSystemAdmin();
         
         DB::transaction(function() use ($personnelAdministration) {
-            // Supprimer les cartes associées
+            $utilisateur = $personnelAdministration->utilisateur;
+
+            if ($utilisateur) {
+                $utilisateur->supprimerDefinitivementCompteAdmin();
+                return;
+            }
+
             $personnelAdministration->cartesPersonnelAdministration()->delete();
-            
-            // Supprimer la photo de profil si elle existe
-            if ($personnelAdministration->utilisateur && $personnelAdministration->utilisateur->photo_profil) {
-                if (Storage::disk('public')->exists($personnelAdministration->utilisateur->photo_profil)) {
-                    Storage::disk('public')->delete($personnelAdministration->utilisateur->photo_profil);
-                }
-            }
-            
-            // Supprimer l'utilisateur associé
-            if ($personnelAdministration->utilisateur) {
-                $personnelAdministration->utilisateur->detacherReferencesAvantSuppression();
-                $personnelAdministration->utilisateur->delete();
-            }
-            
-            // Supprimer le personnel d'administration
             $personnelAdministration->delete();
         });
 

@@ -8,6 +8,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 
 class Utilisateur extends Authenticatable
 {
@@ -518,6 +519,152 @@ class Utilisateur extends Authenticatable
     }
 
     /**
+     * Si un ancien compte admin (supprimé de la liste, création ratée, désactivé)
+     * occupe encore cet email, le retirer pour permettre de recréer le même Gmail.
+     * Ne touche pas aux élèves, enseignants, parents, ni au compte système.
+     */
+    public static function libererEmailSiCompteAdminRecyclable(?string $email): bool
+    {
+        $email = trim((string) $email);
+        if ($email === '') {
+            return false;
+        }
+
+        $utilisateur = static::where('email', $email)->first();
+        if (!$utilisateur) {
+            return false;
+        }
+
+        if ($utilisateur->isSuperAdmin()) {
+            return false;
+        }
+
+        if (auth()->id() && (int) auth()->id() === (int) $utilisateur->id) {
+            return false;
+        }
+
+        if ($utilisateur->eleve()->exists() || $utilisateur->enseignant()->exists() || $utilisateur->parent()->exists()) {
+            return false;
+        }
+
+        if (!in_array($utilisateur->role, ['admin', 'personnel_admin'], true)) {
+            return false;
+        }
+
+        $personnel = $utilisateur->personnelAdministration;
+        if ($personnel && $personnel->statut === 'actif' && $utilisateur->actif) {
+            return false;
+        }
+
+        $utilisateur->supprimerDefinitivementCompteAdmin();
+
+        return true;
+    }
+
+    /**
+     * Suppression définitive d'un compte admin + profil personnel + photos + email.
+     */
+    public function supprimerDefinitivementCompteAdmin(): void
+    {
+        $utilisateurId = (int) $this->id;
+        $email = $this->email;
+
+        $this->detacherReferencesAvantSuppression();
+
+        $personnel = $this->personnelAdministration;
+        if ($personnel) {
+            if (method_exists($personnel, 'cartesPersonnelAdministration')) {
+                $personnel->cartesPersonnelAdministration()->delete();
+            }
+            $personnel->delete();
+        }
+
+        PersonnelAdministration::where('utilisateur_id', $utilisateurId)->delete();
+
+        if ($this->photo_profil) {
+            Storage::disk('public')->delete($this->photo_profil);
+        }
+
+        if ($email && Schema::hasTable('password_reset_tokens') && Schema::hasColumn('password_reset_tokens', 'email')) {
+            DB::table('password_reset_tokens')->where('email', $email)->delete();
+        }
+
+        $this->forcerSuppressionLigneUtilisateur($utilisateurId);
+    }
+
+    /**
+     * Garantit que la ligne utilisateurs (donc l'email) disparaît.
+     */
+    protected function forcerSuppressionLigneUtilisateur(int $utilisateurId): void
+    {
+        try {
+            DB::table('utilisateurs')->where('id', $utilisateurId)->delete();
+        } catch (\Throwable $e) {
+            $this->detacherClesEtrangeresRestantes($utilisateurId);
+            try {
+                DB::table('utilisateurs')->where('id', $utilisateurId)->delete();
+            } catch (\Throwable $e2) {
+                DB::statement('SET FOREIGN_KEY_CHECKS=0');
+                try {
+                    DB::table('utilisateurs')->where('id', $utilisateurId)->delete();
+                } finally {
+                    DB::statement('SET FOREIGN_KEY_CHECKS=1');
+                }
+            }
+        }
+    }
+
+    /**
+     * Parcourt les FK MySQL encore pointées vers cet utilisateur.
+     */
+    protected function detacherClesEtrangeresRestantes(int $utilisateurId): void
+    {
+        $remplacant = auth()->id() && (int) auth()->id() !== $utilisateurId
+            ? (int) auth()->id()
+            : static::query()
+                ->where('id', '!=', $utilisateurId)
+                ->whereIn('role', ['super_admin', 'admin', 'personnel_admin'])
+                ->value('id');
+
+        try {
+            $refs = DB::select("
+                SELECT k.TABLE_NAME as table_name, k.COLUMN_NAME as column_name
+                FROM information_schema.KEY_COLUMN_USAGE k
+                WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE()
+                  AND k.REFERENCED_TABLE_NAME = 'utilisateurs'
+                  AND k.REFERENCED_COLUMN_NAME = 'id'
+            ");
+        } catch (\Throwable $e) {
+            return;
+        }
+
+        foreach ($refs as $ref) {
+            $table = $ref->table_name;
+            $column = $ref->column_name;
+            if ($table === 'utilisateurs' || !Schema::hasTable($table) || !Schema::hasColumn($table, $column)) {
+                continue;
+            }
+
+            if (in_array($table, ['personnel_administration', 'enseignants', 'eleves', 'parents', 'notifications'], true)
+                && $column === 'utilisateur_id') {
+                DB::table($table)->where($column, $utilisateurId)->delete();
+                continue;
+            }
+
+            try {
+                DB::table($table)->where($column, $utilisateurId)->update([$column => null]);
+            } catch (\Throwable $e) {
+                if ($remplacant) {
+                    try {
+                        DB::table($table)->where($column, $utilisateurId)->update([$column => $remplacant]);
+                    } catch (\Throwable $ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Libère les clés étrangères pointant vers cet utilisateur (dépenses, factures, etc.)
      * afin de permettre une suppression définitive sans contrainte 1451.
      */
@@ -527,6 +674,13 @@ class Utilisateur extends Authenticatable
         $remplacant = $remplacantId && $remplacantId !== $utilisateurId
             ? $remplacantId
             : (auth()->id() && auth()->id() !== $utilisateurId ? (int) auth()->id() : null);
+
+        if (!$remplacant) {
+            $remplacant = static::query()
+                ->where('id', '!=', $utilisateurId)
+                ->whereIn('role', ['super_admin', 'admin', 'personnel_admin'])
+                ->value('id');
+        }
 
         $colonnes = [
             ['depenses', 'approuve_par'],
@@ -559,10 +713,15 @@ class Utilisateur extends Authenticatable
             }
 
             try {
-                DB::table($table)->where($column, $utilisateurId)->update([$column => null]);
-            } catch (\Throwable $e) {
                 if ($remplacant) {
                     DB::table($table)->where($column, $utilisateurId)->update([$column => $remplacant]);
+                } else {
+                    DB::table($table)->where($column, $utilisateurId)->update([$column => null]);
+                }
+            } catch (\Throwable $e) {
+                try {
+                    DB::table($table)->where($column, $utilisateurId)->update([$column => null]);
+                } catch (\Throwable $ignored) {
                 }
             }
         }

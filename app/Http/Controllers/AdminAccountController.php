@@ -60,6 +60,8 @@ class AdminAccountController extends Controller
     {
         Utilisateur::abortUnlessCanCreatePrincipalAdmin();
 
+        Utilisateur::libererEmailSiCompteAdminRecyclable($request->input('email'));
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
@@ -75,6 +77,8 @@ class AdminAccountController extends Controller
             'observations' => 'nullable|string|max:1000',
             'photo_profil' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
             'password' => 'required|string|min:8|confirmed',
+        ], [
+            'email.unique' => 'Cet email est déjà utilisé par un autre compte encore actif (élève, enseignant, parent ou administrateur).',
         ]);
 
         try {
@@ -133,6 +137,8 @@ class AdminAccountController extends Controller
     {
         $clesPermissions = $this->getAllPermissionKeys();
 
+        Utilisateur::libererEmailSiCompteAdminRecyclable($request->input('email'));
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
@@ -151,6 +157,8 @@ class AdminAccountController extends Controller
             'observations' => 'nullable|string|max:1000',
             'photo_profil' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
             'password' => 'required|string|min:8|confirmed'
+        ], [
+            'email.unique' => 'Cet email est déjà utilisé par un autre compte encore actif (élève, enseignant, parent ou administrateur).',
         ]);
 
         try {
@@ -372,23 +380,15 @@ class AdminAccountController extends Controller
             DB::transaction(function () use ($adminAccount) {
                 $utilisateur = $adminAccount->utilisateur;
 
+                if ($utilisateur) {
+                    $utilisateur->supprimerDefinitivementCompteAdmin();
+                    return;
+                }
+
                 if (method_exists($adminAccount, 'cartesPersonnelAdministration')) {
                     $adminAccount->cartesPersonnelAdministration()->delete();
                 }
-
-                if ($utilisateur) {
-                    $utilisateur->detacherReferencesAvantSuppression();
-
-                    if ($utilisateur->photo_profil) {
-                        Storage::disk('public')->delete($utilisateur->photo_profil);
-                    }
-                }
-
                 $adminAccount->delete();
-
-                if ($utilisateur) {
-                    $utilisateur->delete();
-                }
             });
 
             return redirect()->route('admin.accounts.index')

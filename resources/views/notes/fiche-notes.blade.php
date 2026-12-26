@@ -326,8 +326,8 @@
                 <thead>
                     <tr>
                         <th class="col-mat">Matricule</th>
-                        <th class="col-nom">Nom</th>
                         <th class="col-pre">Prénom</th>
+                        <th class="col-nom">Nom</th>
                         <th class="col-mois"></th>
                         <th class="col-mois"></th>
                         <th class="col-mois"></th>
@@ -338,8 +338,8 @@
                     @forelse($pageEleves as $eleve)
                         <tr>
                             <td class="col-mat">{{ $eleve->numero_etudiant ?? '-' }}</td>
-                            <td class="nom">{{ strtoupper($eleve->utilisateur->nom ?? '') }}</td>
                             <td class="prenom">{{ ucfirst($eleve->utilisateur->prenom ?? '') }}</td>
+                            <td class="nom">{{ strtoupper($eleve->utilisateur->nom ?? '') }}</td>
                             <td class="col-mois"></td>
                             <td class="col-mois"></td>
                             <td class="col-mois"></td>
