@@ -256,18 +256,17 @@ class EnseignantController extends Controller
     public function destroy(Enseignant $enseignant)
     {
         $utilisateur = $enseignant->utilisateur;
-        
-        // Supprimer la photo de profil si elle existe
-        if ($utilisateur->photo_profil) {
+        $gardeCompteAdmin = $utilisateur && ($utilisateur->aProfilPersonnelAdmin() || $utilisateur->isAdmin() || $utilisateur->isSuperAdmin());
+
+        if (!$gardeCompteAdmin && $utilisateur && $utilisateur->photo_profil) {
             Storage::disk('public')->delete($utilisateur->photo_profil);
         }
         
-        // Détacher toutes les matières
         $enseignant->matieres()->detach();
-        
-        // Supprimer l'enseignant et l'utilisateur associé
         $enseignant->delete();
-        $utilisateur->delete();
+        if ($utilisateur && !$gardeCompteAdmin) {
+            $utilisateur->delete();
+        }
 
         return response()->json([
             'status' => 'success',

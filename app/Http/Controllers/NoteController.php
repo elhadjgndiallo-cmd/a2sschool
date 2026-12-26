@@ -38,9 +38,12 @@ class NoteController extends Controller implements HasMiddleware
         // Récupérer l'année scolaire active pour filtrer les données
         $anneeScolaireActive = \App\Models\AnneeScolaire::where('active', true)->first();
         
-        if ($user->isAdmin() || $user->role === 'personnel_admin') {
-            // Admin et Personnel Admin voient toutes les classes de l'année active
+        if ($user->saisitNotesCommeEnseignant() && $user->enseignant) {
+            $enseignant = $user->enseignant;
             $classes = Classe::actif()->visiblesPourUtilisateur()
+                ->whereHas('emploisTemps', function($query) use ($enseignant) {
+                    $query->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive();
+                })
                 ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
                     if ($anneeScolaireActive) {
                         $query->where('annee_scolaire_id', $anneeScolaireActive->id);
@@ -52,13 +55,9 @@ class NoteController extends Controller implements HasMiddleware
                     }
                 }])
                 ->get();
-        } else if ($user->isTeacher()) {
-            // Enseignant voit seulement ses classes de l'année active (via emplois du temps)
-            $enseignant = $user->enseignant;
+        } elseif ($user->isAdmin() || $user->aPermissionAdmin('notes.view') || $user->aPermissionAdmin('notes.create')) {
+            // Admin et Personnel Admin avec droit notes voient toutes les classes
             $classes = Classe::actif()->visiblesPourUtilisateur()
-                ->whereHas('emploisTemps', function($query) use ($enseignant) {
-                    $query->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive();
-                })
                 ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
                     if ($anneeScolaireActive) {
                         $query->where('annee_scolaire_id', $anneeScolaireActive->id);
@@ -113,7 +112,7 @@ class NoteController extends Controller implements HasMiddleware
         $classe->setRelation('eleves', $eleves);
         
         // Vérifier les permissions
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             
             // Vérifier que l'enseignant enseigne dans cette classe
@@ -137,7 +136,7 @@ class NoteController extends Controller implements HasMiddleware
                 $enseignant->nom_complet = $enseignant->utilisateur->nom . ' ' . $enseignant->utilisateur->prenom;
                 return $enseignant;
             });
-        } elseif ($user->isAdmin() || $user->role === 'personnel_admin') {
+        } elseif ($user->isAdmin() || $user->aPermissionAdmin('notes.create') || $user->aPermissionAdmin('notes.view')) {
             // Admin et Personnel Admin voient seulement les enseignants qui enseignent dans cette classe
             $enseignants = \App\Models\Enseignant::with(['utilisateur', 'emploisTemps.matiere'])
                 ->pourAnneeActive()
@@ -461,6 +460,28 @@ class NoteController extends Controller implements HasMiddleware
                 ->withInput();
         }
         
+        $user = auth()->user();
+        if ($user->saisitNotesCommeEnseignant()) {
+            $enseignant = $user->enseignant;
+            if (!$enseignant) {
+                abort(403, 'Aucun profil enseignant associé à ce compte.');
+            }
+            $classeCheck = \App\Models\Classe::findOrFail($request->classe_id);
+            $hasAccess = $classeCheck->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
+            if (!$hasAccess) {
+                abort(403, 'Vous n\'avez pas accès à cette classe.');
+            }
+            $matieresAutorisees = $classeCheck->emploisTemps()
+                ->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()
+                ->pluck('matiere_id')->unique()->all();
+            foreach ($request->notes as $noteData) {
+                if ((int) ($noteData['enseignant_id'] ?? 0) !== (int) $enseignant->id
+                    || !in_array((int) ($noteData['matiere_id'] ?? 0), array_map('intval', $matieresAutorisees), true)) {
+                    abort(403, 'Vous ne pouvez saisir que les notes de vos matières.');
+                }
+            }
+        }
+
         DB::transaction(function() use ($request, &$matieresAvecNotes, $isPrimaire) {
             $classeId = $request->classe_id;
             
@@ -1392,7 +1413,7 @@ class NoteController extends Controller implements HasMiddleware
                       ->where('actif', true);
             });
 
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             if (!$enseignant) {
                 return collect();
@@ -1400,7 +1421,7 @@ class NoteController extends Controller implements HasMiddleware
             $query->whereHas('emploisTemps', function ($q) use ($enseignant) {
                 $q->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive();
             });
-        } elseif (!($user->isAdmin() || $user->isSuperAdmin() || $user->role === 'personnel_admin')) {
+        } elseif (!($user->isAdmin() || $user->isSuperAdmin() || $user->aPermissionAdmin('notes.view'))) {
             return collect();
         }
 
@@ -2035,7 +2056,7 @@ class NoteController extends Controller implements HasMiddleware
         $eleve = Eleve::with(['utilisateur', 'classe'])->findOrFail($eleveId);
         
         // Vérifier les permissions
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $eleve->classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2052,7 +2073,7 @@ class NoteController extends Controller implements HasMiddleware
                 })
                 ->orderBy('nom')
                 ->get();
-        } elseif ($user->isAdmin() || $user->role === 'personnel_admin') {
+        } elseif ($user->isAdmin() || $user->aPermissionAdmin('notes.create') || $user->aPermissionAdmin('notes.view')) {
             $enseignants = Enseignant::listeDeroulante();
             $matieres = Matiere::actif()
                 ->whereHas('emploisTemps', function ($query) use ($eleve) {
@@ -2105,7 +2126,7 @@ class NoteController extends Controller implements HasMiddleware
         
         // Vérifier les permissions
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2261,7 +2282,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2316,7 +2337,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2352,7 +2373,7 @@ class NoteController extends Controller implements HasMiddleware
         $classe->updateEffectifActuel();
 
         // Récupérer les enseignants selon le rôle de l'utilisateur
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             // Enseignant voit seulement lui-même
             $enseignants = collect([$user->enseignant])->filter();
         } else {
@@ -2366,7 +2387,18 @@ class NoteController extends Controller implements HasMiddleware
                 ->get();
         }
 
-        $matieres = \App\Models\Matiere::listeDeroulante();
+        if ($user->saisitNotesCommeEnseignant() && $user->enseignant) {
+            $matieres = Matiere::actif()
+                ->whereHas('emploisTemps', function ($query) use ($user, $classe) {
+                    $query->where('enseignant_id', $user->enseignant->id)
+                        ->where('classe_id', $classe->id)
+                        ->actif()->pourAnneeActive();
+                })
+                ->orderBy('nom')
+                ->get();
+        } else {
+            $matieres = \App\Models\Matiere::listeDeroulante();
+        }
 
         // Récupérer les tests existants pour éviter les doublons
         $testsExistants = TestMensuel::parClasse($classe->id)
@@ -2407,6 +2439,14 @@ class NoteController extends Controller implements HasMiddleware
             'notes.*.note' => 'nullable|numeric|min:0|max:20',
             'notes.*.coefficient' => 'required|integer|min:1|max:10'
         ]);
+
+        $user = auth()->user();
+        if ($user->saisitNotesCommeEnseignant()) {
+            $enseignant = $user->enseignant;
+            if (!$enseignant || (int) $request->enseignant_id !== (int) $enseignant->id) {
+                abort(403, 'Vous ne pouvez saisir que les notes de vos matières.');
+            }
+        }
 
         $classeId = $request->classe_id;
         $enseignantId = $request->enseignant_id;
@@ -2484,7 +2524,7 @@ class NoteController extends Controller implements HasMiddleware
             DB::commit();
 
             // Redirection différente selon le rôle
-            if (auth()->user()->isTeacher()) {
+            if (auth()->user()->saisitNotesCommeEnseignant()) {
                 return redirect()->route('teacher.classes')
                     ->with('success', 'Tests mensuels enregistrés avec succès');
             } else {
@@ -2511,7 +2551,7 @@ class NoteController extends Controller implements HasMiddleware
         $eleve = Eleve::with(['utilisateur', 'classe'])->findOrFail($eleveId);
         
         // Vérifier les permissions
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $eleve->classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2528,7 +2568,7 @@ class NoteController extends Controller implements HasMiddleware
                 })
                 ->orderBy('nom')
                 ->get();
-        } elseif ($user->isAdmin() || $user->role === 'personnel_admin') {
+        } elseif ($user->isAdmin() || $user->aPermissionAdmin('notes.create') || $user->aPermissionAdmin('notes.view')) {
             $enseignants = Enseignant::listeDeroulante();
             $matieres = Matiere::actif()
                 ->whereHas('emploisTemps', function ($query) use ($eleve) {
@@ -2572,7 +2612,7 @@ class NoteController extends Controller implements HasMiddleware
         
         // Vérifier les permissions
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $eleve->classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2640,7 +2680,7 @@ class NoteController extends Controller implements HasMiddleware
         
         // Vérifier l'accès à l'élève pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $eleve->classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2675,7 +2715,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2727,7 +2767,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -2961,7 +3001,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -3006,7 +3046,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -3139,19 +3179,19 @@ class NoteController extends Controller implements HasMiddleware
             return redirect()->back()->with('error', 'Aucune année scolaire active trouvée.');
         }
         
-        if ($user->isAdmin() || $user->role === 'personnel_admin') {
-            $classes = Classe::actif()->visiblesPourUtilisateur()
-                ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
-                    $query->where('annee_scolaire_id', $anneeScolaireActive->id);
-                })
-                ->orderBy('nom')
-                ->get();
-        } else if ($user->isTeacher()) {
+        if ($user->voitNotesCommeEnseignant() || $user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $classes = Classe::actif()->visiblesPourUtilisateur()
                 ->whereHas('emploisTemps', function($query) use ($enseignant) {
                     $query->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive();
                 })
+                ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
+                    $query->where('annee_scolaire_id', $anneeScolaireActive->id);
+                })
+                ->orderBy('nom')
+                ->get();
+        } elseif ($user->isAdmin() || $user->aPermissionAdmin('notes.view')) {
+            $classes = Classe::actif()->visiblesPourUtilisateur()
                 ->whereHas('eleves', function($query) use ($anneeScolaireActive) {
                     $query->where('annee_scolaire_id', $anneeScolaireActive->id);
                 })
@@ -3990,7 +4030,7 @@ class NoteController extends Controller implements HasMiddleware
         // Récupérer les classes pour l'année scolaire active
         $user = auth()->user();
         
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             // Pour les enseignants, uniquement les classes qu'ils enseignent
             $enseignant = $user->enseignant;
             $classes = Classe::query()
@@ -4034,7 +4074,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -4156,7 +4196,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -4248,7 +4288,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -4369,7 +4409,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 
@@ -4467,7 +4507,7 @@ class NoteController extends Controller implements HasMiddleware
 
         // Vérifier l'accès à la classe pour les enseignants
         $user = auth()->user();
-        if ($user->isTeacher()) {
+        if ($user->saisitNotesCommeEnseignant()) {
             $enseignant = $user->enseignant;
             $hasAccess = $classe->emploisTemps()->where('enseignant_id', $enseignant->id)->actif()->pourAnneeActive()->exists();
                 

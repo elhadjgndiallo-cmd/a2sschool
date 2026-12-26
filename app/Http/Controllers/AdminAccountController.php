@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Enseignant;
 use App\Models\PersonnelAdministration;
 use App\Models\Utilisateur;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class AdminAccountController extends Controller
 {
@@ -39,8 +41,9 @@ class AdminAccountController extends Controller
         $permissions = $this->getAvailablePermissions();
         $profilsPoste = PersonnelAdministration::profils();
         $permissionsCycle = PersonnelAdministration::permissionsParDefautCycle();
+        $enseignantsLien = $this->enseignantsPouvantDevenirAdmin();
 
-        return view('admin.accounts.create', compact('permissions', 'profilsPoste', 'permissionsCycle'));
+        return view('admin.accounts.create', compact('permissions', 'profilsPoste', 'permissionsCycle', 'enseignantsLien'));
     }
 
     /**
@@ -136,13 +139,23 @@ class AdminAccountController extends Controller
     public function store(Request $request)
     {
         $clesPermissions = $this->getAllPermissionKeys();
+        $utilisateurExistant = $this->resoudreEnseignantALier($request);
 
-        Utilisateur::libererEmailSiCompteAdminRecyclable($request->input('email'));
+        if (!$utilisateurExistant) {
+            Utilisateur::libererEmailSiCompteAdminRecyclable($request->input('email'));
+        }
 
         $request->validate([
+            'enseignant_id' => 'nullable|exists:enseignants,id',
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
-            'email' => 'required|email|unique:utilisateurs,email',
+            'email' => [
+                'required',
+                'email',
+                $utilisateurExistant
+                    ? Rule::unique('utilisateurs', 'email')->ignore($utilisateurExistant->id)
+                    : 'unique:utilisateurs,email',
+            ],
             'telephone' => 'nullable|string|max:20',
             'sexe' => 'required|in:M,F',
             'date_naissance' => 'required|date',
@@ -156,28 +169,47 @@ class AdminAccountController extends Controller
             'permissions.*' => 'string',
             'observations' => 'nullable|string|max:1000',
             'photo_profil' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
-            'password' => 'required|string|min:8|confirmed'
+            'password' => $utilisateurExistant ? 'nullable|string|min:8|confirmed' : 'required|string|min:8|confirmed',
         ], [
             'email.unique' => 'Cet email est déjà utilisé par un autre compte encore actif (élève, enseignant, parent ou administrateur).',
         ]);
 
         try {
-            DB::transaction(function () use ($request, $clesPermissions) {
-                $utilisateur = Utilisateur::create([
-                    'nom' => $request->nom,
-                    'prenom' => $request->prenom,
-                    'name' => trim($request->prenom . ' ' . $request->nom),
-                    'email' => $request->email,
-                    'password' => $request->password,
-                    'telephone' => $request->telephone,
-                    'sexe' => $request->sexe,
-                    'date_naissance' => $request->date_naissance,
-                    'adresse' => $request->adresse,
-                    'role' => 'personnel_admin',
-                    'actif' => true,
-                ]);
+            DB::transaction(function () use ($request, $clesPermissions, $utilisateurExistant) {
+                if ($utilisateurExistant) {
+                    $utilisateur = $utilisateurExistant;
+                    $utilisateur->update([
+                        'nom' => $request->nom,
+                        'prenom' => $request->prenom,
+                        'name' => trim($request->prenom . ' ' . $request->nom),
+                        'email' => $request->email,
+                        'telephone' => $request->telephone ?: $utilisateur->telephone,
+                        'sexe' => $request->sexe,
+                        'date_naissance' => $request->date_naissance ?: $utilisateur->date_naissance,
+                        'adresse' => $request->adresse ?: $utilisateur->adresse,
+                        'role' => 'personnel_admin',
+                        'actif' => true,
+                    ]);
+                    if ($request->filled('password')) {
+                        $utilisateur->update(['password' => $request->password]);
+                    }
+                } else {
+                    $utilisateur = Utilisateur::create([
+                        'nom' => $request->nom,
+                        'prenom' => $request->prenom,
+                        'name' => trim($request->prenom . ' ' . $request->nom),
+                        'email' => $request->email,
+                        'password' => $request->password,
+                        'telephone' => $request->telephone,
+                        'sexe' => $request->sexe,
+                        'date_naissance' => $request->date_naissance,
+                        'adresse' => $request->adresse,
+                        'role' => 'personnel_admin',
+                        'actif' => true,
+                    ]);
+                }
 
-                $utilisateur->email_verified_at = now();
+                $utilisateur->email_verified_at = $utilisateur->email_verified_at ?? now();
                 $utilisateur->save();
 
                 if ($request->hasFile('photo_profil')) {
@@ -212,7 +244,9 @@ class AdminAccountController extends Controller
             });
 
             return redirect()->route('admin.accounts.index')
-                ->with('success', 'Compte administrateur créé avec succès.');
+                ->with('success', $utilisateurExistant
+                    ? 'Profil administrateur ajouté à l’enseignant existant. Un seul compte (même e-mail).'
+                    : 'Compte administrateur créé avec succès.');
 
         } catch (\Exception $e) {
             return redirect()->back()
@@ -493,6 +527,46 @@ class AdminAccountController extends Controller
 
         $message = $newStatus === 'actif' ? 'Compte activé' : 'Compte désactivé';
         return redirect()->back()->with('success', $message . ' avec succès');
+    }
+
+    /**
+     * Enseignants sans profil admin, pour éviter un second compte.
+     */
+    private function enseignantsPouvantDevenirAdmin()
+    {
+        $anneeId = \App\Models\AnneeScolaire::anneeActive()?->id;
+
+        $query = Enseignant::with('utilisateur')
+            ->whereHas('utilisateur', function ($q) {
+                $q->where('role', 'teacher')
+                    ->whereDoesntHave('personnelAdministration');
+            });
+
+        if ($anneeId) {
+            $query->where('annee_scolaire_id', $anneeId);
+        }
+
+        return $query->get()->unique('utilisateur_id')->values();
+    }
+
+    private function resoudreEnseignantALier(Request $request): ?Utilisateur
+    {
+        if ($request->filled('enseignant_id')) {
+            $enseignant = Enseignant::with('utilisateur')->find($request->enseignant_id);
+            $utilisateur = $enseignant?->utilisateur;
+            if ($utilisateur && $utilisateur->peutRecevoirProfilPersonnelAdmin()) {
+                return $utilisateur;
+            }
+        }
+
+        if ($request->filled('email')) {
+            $utilisateur = Utilisateur::where('email', $request->email)->first();
+            if ($utilisateur && $utilisateur->peutRecevoirProfilPersonnelAdmin()) {
+                return $utilisateur;
+            }
+        }
+
+        return null;
     }
 
     /**

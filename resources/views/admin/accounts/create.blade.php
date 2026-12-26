@@ -80,7 +80,7 @@
                     <div class="mb-3">
                         <label for="password" class="form-label">Mot de passe <span class="text-danger">*</span></label>
                         <input type="password" class="form-control @error('password') is-invalid @enderror"
-                               id="password" name="password" required minlength="8" autocomplete="new-password">
+                               id="password" name="password" minlength="8" autocomplete="new-password">
                         <div class="form-text">Au moins 8 caractères.</div>
                         @error('password')
                             <div class="invalid-feedback">{{ $message }}</div>
@@ -89,7 +89,7 @@
                     <div class="mb-0">
                         <label for="password_confirmation" class="form-label">Confirmation <span class="text-danger">*</span></label>
                         <input type="password" class="form-control" id="password_confirmation"
-                               name="password_confirmation" required minlength="8" autocomplete="new-password">
+                               name="password_confirmation" minlength="8" autocomplete="new-password">
                     </div>
                 </div>
             </div>
@@ -105,6 +105,32 @@
                 </div>
                 <div class="card-body">
                     <div class="row g-3">
+                        <div class="col-12">
+                            <label for="enseignant_id" class="form-label">Lier un enseignant déjà inscrit</label>
+                            <select class="form-select @error('enseignant_id') is-invalid @enderror" id="enseignant_id" name="enseignant_id">
+                                <option value="">— Nouveau compte (pas un enseignant) —</option>
+                                @foreach($enseignantsLien ?? [] as $ens)
+                                    @php $u = $ens->utilisateur; @endphp
+                                    @if($u)
+                                    <option value="{{ $ens->id }}"
+                                            data-nom="{{ $u->nom }}"
+                                            data-prenom="{{ $u->prenom }}"
+                                            data-email="{{ $u->email }}"
+                                            data-telephone="{{ $u->telephone }}"
+                                            data-sexe="{{ $u->sexe }}"
+                                            data-naissance="{{ optional($u->date_naissance)->format('Y-m-d') }}"
+                                            data-adresse="{{ $u->adresse }}"
+                                            @selected((string) old('enseignant_id') === (string) $ens->id)>
+                                        {{ $u->prenom }} {{ $u->nom }} — {{ $u->email }}
+                                    </option>
+                                    @endif
+                                @endforeach
+                            </select>
+                            <div class="form-text">Si la personne enseigne déjà, choisissez-la ici : même e-mail, même mot de passe, un seul compte.</div>
+                            @error('enseignant_id')
+                                <div class="invalid-feedback">{{ $message }}</div>
+                            @enderror
+                        </div>
                         <div class="col-md-6">
                             <label for="nom" class="form-label">Nom <span class="text-danger">*</span></label>
                             <input type="text" class="form-control @error('nom') is-invalid @enderror"
@@ -381,6 +407,40 @@ document.addEventListener('DOMContentLoaded', function () {
     if (profilSelect && profilSelect.value !== 'autre') {
         appliquerProfil();
     }
+
+    const enseignantSelect = document.getElementById('enseignant_id');
+    const passwordInput = document.getElementById('password');
+    const passwordConfirm = document.getElementById('password_confirmation');
+
+    function appliquerEnseignant() {
+        if (!enseignantSelect) return;
+        const option = enseignantSelect.options[enseignantSelect.selectedIndex];
+        const lie = enseignantSelect.value !== '';
+        if (passwordInput) {
+            passwordInput.required = !lie;
+            passwordInput.parentElement?.querySelector('.form-text')?.replaceChildren(
+                document.createTextNode(lie
+                    ? 'Laissé vide : le mot de passe actuel de l’enseignant est conservé.'
+                    : 'Au moins 8 caractères.')
+            );
+        }
+        if (passwordConfirm) passwordConfirm.required = !lie;
+        if (!lie || !option) return;
+        const fill = (id, attr) => {
+            const el = document.getElementById(id);
+            if (el && option.getAttribute(attr)) el.value = option.getAttribute(attr);
+        };
+        fill('nom', 'data-nom');
+        fill('prenom', 'data-prenom');
+        fill('email', 'data-email');
+        fill('telephone', 'data-telephone');
+        fill('sexe', 'data-sexe');
+        fill('date_naissance', 'data-naissance');
+        fill('adresse', 'data-adresse');
+    }
+
+    enseignantSelect?.addEventListener('change', appliquerEnseignant);
+    appliquerEnseignant();
 });
 </script>
 @endpush

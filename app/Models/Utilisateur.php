@@ -275,7 +275,66 @@ class Utilisateur extends Authenticatable
             return true;
         }
 
+        if ($role === 'teacher') {
+            return $this->isTeacher();
+        }
+
+        if ($role === 'personnel_admin') {
+            return $this->role === 'personnel_admin' || $this->aProfilPersonnelAdmin();
+        }
+
         return $this->role === $role;
+    }
+
+    public function aProfilEnseignant(): bool
+    {
+        return $this->enseignants()->exists();
+    }
+
+    public function aProfilPersonnelAdmin(): bool
+    {
+        return $this->personnelAdministration()->exists();
+    }
+
+    /**
+     * Un enseignant peut recevoir un profil admin sans nouveau compte.
+     */
+    public function peutRecevoirProfilPersonnelAdmin(): bool
+    {
+        if ($this->isSuperAdmin() || $this->aProfilPersonnelAdmin()) {
+            return false;
+        }
+
+        if ($this->eleve()->exists() || $this->parent()->exists()) {
+            return false;
+        }
+
+        return $this->role === 'teacher' || $this->aProfilEnseignant();
+    }
+
+    /**
+     * Un admin peut recevoir un profil enseignant sans nouveau compte.
+     */
+    public function peutRecevoirProfilEnseignant(): bool
+    {
+        if ($this->isSuperAdmin()) {
+            return false;
+        }
+
+        if ($this->eleve()->exists() || $this->parent()->exists()) {
+            return false;
+        }
+
+        if (!in_array($this->role, ['admin', 'personnel_admin'], true) && !$this->aProfilPersonnelAdmin()) {
+            return false;
+        }
+
+        $anneeId = \App\Models\AnneeScolaire::anneeActive()?->id;
+        if ($anneeId && $this->enseignants()->where('annee_scolaire_id', $anneeId)->exists()) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -353,7 +412,7 @@ class Utilisateur extends Authenticatable
      */
     public function isTeacher()
     {
-        return $this->hasRole('teacher');
+        return $this->role === 'teacher' || $this->aProfilEnseignant();
     }
 
     /**
@@ -377,7 +436,39 @@ class Utilisateur extends Authenticatable
      */
     public function isPersonnelAdmin()
     {
-        return $this->hasRole('personnel_admin');
+        return $this->role === 'personnel_admin' || $this->aProfilPersonnelAdmin();
+    }
+
+    /**
+     * Permission cochée sur le profil admin (pas les droits hérités enseignant).
+     */
+    public function aPermissionAdmin(string $permission): bool
+    {
+        if ($this->role === 'admin' || $this->role === 'super_admin') {
+            return true;
+        }
+
+        if ($this->personnelAdministration) {
+            return (bool) $this->personnelAdministration->hasPermission($permission);
+        }
+
+        return false;
+    }
+
+    /**
+     * Admin sans droit « saisir notes » mais enseignant : uniquement ses matières.
+     */
+    public function saisitNotesCommeEnseignant(): bool
+    {
+        return $this->isTeacher() && !$this->aPermissionAdmin('notes.create');
+    }
+
+    /**
+     * Admin sans droit de voir toutes les notes, mais enseignant : ses classes seulement.
+     */
+    public function voitNotesCommeEnseignant(): bool
+    {
+        return $this->isTeacher() && !$this->aPermissionAdmin('notes.view');
     }
 
     /**
@@ -391,12 +482,19 @@ class Utilisateur extends Authenticatable
         }
         
         // Vérifier les permissions pour le personnel d'administration
-        if ($this->role === 'personnel_admin' && $this->personnelAdministration) {
-            return $this->personnelAdministration->hasPermission($permission);
+        if (($this->role === 'personnel_admin' || $this->aProfilPersonnelAdmin()) && $this->personnelAdministration) {
+            if ($this->personnelAdministration->hasPermission($permission)) {
+                return true;
+            }
+            if ($this->aProfilEnseignant()) {
+                return $this->hasTeacherPermission($permission);
+            }
+
+            return false;
         }
         
         // Permissions pour les enseignants
-        if ($this->role === 'teacher') {
+        if ($this->isTeacher()) {
             return $this->hasTeacherPermission($permission);
         }
         
@@ -563,13 +661,13 @@ class Utilisateur extends Authenticatable
 
     /**
      * Suppression définitive d'un compte admin + profil personnel + photos + email.
+     * Si la personne enseigne encore, on ne touche pas à l'utilisateur ni à l'email.
      */
     public function supprimerDefinitivementCompteAdmin(): void
     {
         $utilisateurId = (int) $this->id;
         $email = $this->email;
-
-        $this->detacherReferencesAvantSuppression();
+        $gardeCompte = $this->aProfilEnseignant();
 
         $personnel = $this->personnelAdministration;
         if ($personnel) {
@@ -580,6 +678,14 @@ class Utilisateur extends Authenticatable
         }
 
         PersonnelAdministration::where('utilisateur_id', $utilisateurId)->delete();
+
+        if ($gardeCompte) {
+            $this->role = 'teacher';
+            $this->save();
+            return;
+        }
+
+        $this->detacherReferencesAvantSuppression();
 
         if ($this->photo_profil) {
             Storage::disk('public')->delete($this->photo_profil);

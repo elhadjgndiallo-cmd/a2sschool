@@ -25,7 +25,15 @@ class RoleMiddleware
             return $next($request);
         }
 
-        if (!in_array($user->role, $roles)) {
+        $autorise = false;
+        foreach ($roles as $role) {
+            if ($user->hasRole($role)) {
+                $autorise = true;
+                break;
+            }
+        }
+
+        if (!$autorise) {
             return redirect()->back()->with('error', 'Vous n\'êtes pas autorisé, veuillez contacter l\'administrateur.');
         }
 

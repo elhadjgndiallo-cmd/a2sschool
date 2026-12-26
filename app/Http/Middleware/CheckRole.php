@@ -37,9 +37,8 @@ class CheckRole
             return $next($request);
         }
         
-        // Vérifier si l'utilisateur a l'un des rôles requis
         foreach ($roles as $role) {
-            if ($user->role === $role || $user->hasRole($role)) {
+            if ($user->hasRole($role)) {
                 return $next($request);
             }
         }

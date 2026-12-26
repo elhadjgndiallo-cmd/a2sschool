@@ -139,10 +139,20 @@ class EnseignantController extends Controller
                 ->with('error', 'Aucune année scolaire active trouvée.');
         }
 
+        $adminExistant = Utilisateur::where('email', $request->email)->first();
+        $lierAdmin = $adminExistant && $adminExistant->peutRecevoirProfilEnseignant();
+
         $request->validate([
             'nom' => 'required|string|max:255',
             'prenom' => 'required|string|max:255',
-            'email' => 'required|email|unique:utilisateurs,email|max:191',
+            'email' => [
+                'required',
+                'email',
+                'max:191',
+                $lierAdmin
+                    ? Rule::unique('utilisateurs', 'email')->ignore($adminExistant->id)
+                    : 'unique:utilisateurs,email',
+            ],
             'telephone' => 'required|string|max:20',
             'adresse' => 'nullable|string|max:500',
             'date_naissance' => 'nullable|date',
@@ -154,26 +164,36 @@ class EnseignantController extends Controller
             'statut' => 'required|in:titulaire,contractuel,vacataire',
         ]);
 
-        DB::transaction(function() use ($request, $anneeScolaireActive) {
+        DB::transaction(function() use ($request, $anneeScolaireActive, $lierAdmin, $adminExistant) {
             $numeroEmploye = Enseignant::generateNextNumeroEmploye();
 
-            // Créer l'utilisateur
-            $utilisateur = Utilisateur::create([
-                'name' => $request->prenom . ' ' . $request->nom, // Champ name requis
-                'nom' => $request->nom,
-                'prenom' => $request->prenom,
-                'email' => $request->email,
-                'password' => Hash::make('password123'), // Mot de passe par défaut
-                'role' => 'teacher',
-                'telephone' => $request->telephone,
-                'adresse' => $request->adresse ?: null,
-                'date_naissance' => $request->date_naissance ?: null,
-                'lieu_naissance' => $request->lieu_naissance ?: null,
-                'sexe' => $request->sexe,
-                'actif' => true,
-            ]);
-            
-            // Gérer l'upload de la photo de profil
+            if ($lierAdmin) {
+                $utilisateur = $adminExistant;
+                $utilisateur->update([
+                    'telephone' => $request->telephone ?: $utilisateur->telephone,
+                    'adresse' => $request->adresse ?: $utilisateur->adresse,
+                    'date_naissance' => $request->date_naissance ?: $utilisateur->date_naissance,
+                    'lieu_naissance' => $request->lieu_naissance ?: $utilisateur->lieu_naissance,
+                    'sexe' => $request->sexe ?: $utilisateur->sexe,
+                    'actif' => true,
+                ]);
+            } else {
+                $utilisateur = Utilisateur::create([
+                    'name' => $request->prenom . ' ' . $request->nom,
+                    'nom' => $request->nom,
+                    'prenom' => $request->prenom,
+                    'email' => $request->email,
+                    'password' => Hash::make('password123'),
+                    'role' => 'teacher',
+                    'telephone' => $request->telephone,
+                    'adresse' => $request->adresse ?: null,
+                    'date_naissance' => $request->date_naissance ?: null,
+                    'lieu_naissance' => $request->lieu_naissance ?: null,
+                    'sexe' => $request->sexe,
+                    'actif' => true,
+                ]);
+            }
+
             if ($request->hasFile('photo_profil')) {
                 $photoPath = $this->imageService->resizeAndSaveImage(
                     $request->file('photo_profil'),
@@ -185,8 +205,7 @@ class EnseignantController extends Controller
                 $utilisateur->save();
             }
 
-            // Créer l'enseignant
-            $enseignant = Enseignant::create([
+            Enseignant::create([
                 'utilisateur_id' => $utilisateur->id,
                 'annee_scolaire_id' => $anneeScolaireActive->id,
                 'numero_employe' => $numeroEmploye,
@@ -198,7 +217,9 @@ class EnseignantController extends Controller
         });
 
         return redirect()->route('enseignants.index')
-            ->with('success', 'Enseignant ajouté avec succès. Mot de passe par défaut: password123');
+            ->with('success', $lierAdmin
+                ? 'Profil enseignant ajouté au compte administrateur existant. Un seul e-mail, un seul mot de passe.'
+                : 'Enseignant ajouté avec succès. Mot de passe par défaut: password123');
     }
 
     /**
@@ -580,7 +601,9 @@ class EnseignantController extends Controller
             
             // Désactiver au lieu de supprimer
             $enseignant->update(['actif' => false]);
-            $enseignant->utilisateur->update(['actif' => false]);
+            if ($enseignant->utilisateur && !$enseignant->utilisateur->aProfilPersonnelAdmin() && !$enseignant->utilisateur->isAdmin()) {
+                $enseignant->utilisateur->update(['actif' => false]);
+            }
         });
 
         return redirect()->route('enseignants.index')
@@ -675,8 +698,9 @@ class EnseignantController extends Controller
                 DB::table('cartes_enseignants')->where('enseignant_id', $enseignantId)->delete();
                 \Log::info("Cartes supprimées: {$cartesCount}");
                 
-                // Supprimer la photo de profil si elle existe
-                if ($utilisateur && $utilisateur->photo_profil) {
+                $gardeCompteAdmin = $utilisateur && ($utilisateur->aProfilPersonnelAdmin() || $utilisateur->isAdmin() || $utilisateur->isSuperAdmin());
+
+                if (!$gardeCompteAdmin && $utilisateur && $utilisateur->photo_profil) {
                     try {
                         if (Storage::disk('public')->exists($utilisateur->photo_profil)) {
                             Storage::disk('public')->delete($utilisateur->photo_profil);
@@ -696,8 +720,7 @@ class EnseignantController extends Controller
                     throw new \Exception('Aucune ligne enseignante n\'a été supprimée');
                 }
                 
-                // Supprimer l'utilisateur après (si l'enseignant a été supprimé avec succès)
-                if ($utilisateur) {
+                if ($utilisateur && !$gardeCompteAdmin) {
                     $utilisateurId = $utilisateur->id;
                     \Log::info('Tentative de suppression de l\'utilisateur ID: ' . $utilisateurId);
                     $utilisateurDeletedRows = DB::table('utilisateurs')->where('id', $utilisateurId)->delete();
