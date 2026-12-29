@@ -1,5 +1,7 @@
 @extends('layouts.app')
 
+@include('partials.excel-table-filter')
+
 @section('title', 'Saisir Tests Mensuels - ' . $classe->nom)
 
 @section('content')
@@ -123,12 +125,12 @@
             </div>
             
             <div class="table-responsive">
-                <table class="table table-bordered table-striped">
+                <table class="table table-bordered table-striped" data-excel-filter>
                     <thead class="table-dark">
                         <tr>
-                            <th class="text-center hide-mobile">MATRICULE</th>
-                            <th class="text-center col-sticky">PRENOMS</th>
-                            <th class="text-center">NOM</th>
+                            <th class="text-center hide-mobile" data-excel-filter="matricule">MATRICULE</th>
+                            <th class="text-center col-sticky" data-excel-filter="prenom">PRENOMS</th>
+                            <th class="text-center" data-excel-filter="nom">NOM</th>
                             <th class="text-center">MATIERE</th>
                             <th class="text-center hide-mobile">COEFFICIENT</th>
                             <th class="text-center">NOTE</th>
@@ -136,7 +138,10 @@
                     </thead>
                     <tbody id="eleves-table">
                         @foreach($eleves as $eleve)
-                        <tr data-eleve-id="{{ $eleve->id }}">
+                        <tr data-eleve-id="{{ $eleve->id }}"
+                            data-matricule="{{ $eleve->matricule }}"
+                            data-prenom="{{ $eleve->prenom }}"
+                            data-nom="{{ $eleve->nom }}">
                             <td class="fw-bold text-center hide-mobile">{{ $eleve->matricule }}</td>
                             <td class="col-sticky">{{ $eleve->prenom }}</td>
                             <td>{{ $eleve->nom }}</td>

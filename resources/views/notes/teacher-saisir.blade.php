@@ -1,5 +1,7 @@
 @extends('layouts.app')
 
+@include('partials.excel-table-filter')
+
 @section('title', 'Saisie des Notes - ' . $classe->nom)
 
 @php
@@ -123,12 +125,12 @@ const allMatieres = @json($matieres);
         </div>
         <div class="card-body">
             <div class="table-responsive">
-                <table class="table table-bordered table-hover" id="notesTable">
+                <table class="table table-bordered table-hover" id="notesTable" data-excel-filter>
                     <thead class="table-dark">
                         <tr>
-                            <th width="10%" class="hide-mobile">MATRICULE</th>
-                            <th width="15%" class="col-sticky">PRENOMS</th>
-                            <th width="15%">NOM</th>
+                            <th width="10%" class="hide-mobile" data-excel-filter="matricule">MATRICULE</th>
+                            <th width="15%" class="col-sticky" data-excel-filter="prenom">PRENOMS</th>
+                            <th width="15%" data-excel-filter="nom">NOM</th>
                             <th width="15%">MATIERES</th>
                             <th width="8%" class="hide-mobile">COEFFICIENT</th>
                             @if(!$classe->isPrimaire())
@@ -140,7 +142,10 @@ const allMatieres = @json($matieres);
                     </thead>
                     <tbody>
                         @foreach($classe->eleves as $index => $eleve)
-                        <tr data-eleve-id="{{ $eleve->id }}">
+                        <tr data-eleve-id="{{ $eleve->id }}"
+                            data-matricule="{{ $eleve->numero_etudiant }}"
+                            data-prenom="{{ $eleve->utilisateur->prenom ?? '' }}"
+                            data-nom="{{ $eleve->utilisateur->nom ?? '' }}">
                             <td class="hide-mobile">
                                 <strong>{{ $eleve->numero_etudiant }}</strong>
                                 <input type="hidden" name="notes[{{ $index }}][eleve_id]" value="{{ $eleve->id }}">
